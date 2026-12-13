@@ -112,7 +112,6 @@ public class AuthorizationServerConfiguration {
                         .requestMatchers(connectContinue).permitAll()
                         .anyRequest().authenticated())
                 .with(McpAuthorizationServerConfigurer.mcpAuthorizationServer(), mcp -> mcp
-                        .authorizationCodeRequestValidator(new LocalhostWildcardPortValidator().andThen(DEFAULT_SCOPE_VALIDATOR))
                         .dynamicClientRegistrationValidator(OAuth2ClientRegistrationAuthenticationValidator.DEFAULT_REDIRECT_URI_VALIDATOR
                                 .andThen(new DcrRedirectUriValidator())
                                 .andThen(OAuth2ClientRegistrationAuthenticationValidator.DEFAULT_JWK_SET_URI_VALIDATOR)
@@ -123,6 +122,7 @@ public class AuthorizationServerConfiguration {
                             http.securityMatcher(new OrRequestMatcher(authorizationServer.getEndpointsMatcher(), unsupportedDiscovery, connectContinue));
                             authorizationServer
                                     .authorizationEndpoint(authorizationEndpoint -> authorizationEndpoint
+                                            .authorizationCodeRequestAuthenticationValidator(new LocalhostWildcardPortValidator().andThen(DEFAULT_SCOPE_VALIDATOR))
                                             .authorizationResponseHandler(authorizationResponseHandler)
                                             .errorResponseHandler(authorizationResponseHandler))
                                     .tokenGenerator(withPublicClientRefreshTokens(http.getSharedObject(OAuth2TokenGenerator.class)))
