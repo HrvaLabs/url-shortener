@@ -35,14 +35,8 @@
         <mcpSecurityVersion>0.1.15</mcpSecurityVersion>
         <dnsjavaVersion>3.7.1</dnsjavaVersion>
 
-        <!-- Newer than Spring Boot 4.2.0 manages; drop each once Boot manages the same or newer -->
+        <!-- Newer than Spring Boot 4.2.0 manages; drop it once Boot manages the same or newer -->
         <tomcat.version>11.0.29</tomcat.version>
-        <h2.version>2.5.252</h2.version>
-        <maven-compiler-plugin.version>3.16.0</maven-compiler-plugin.version>
-        <maven-surefire-plugin.version>3.6.0</maven-surefire-plugin.version>
-        <maven-failsafe-plugin.version>3.6.0</maven-failsafe-plugin.version>
-        <maven-install-plugin.version>3.2.0</maven-install-plugin.version>
-        <maven-deploy-plugin.version>3.2.0</maven-deploy-plugin.version>
     </properties>
 
     <dependencyManagement>
