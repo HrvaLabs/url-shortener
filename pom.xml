@@ -31,7 +31,7 @@
         <jsoupVersion>1.24.1</jsoupVersion>
         <guavaVersion>33.8.0-jre</guavaVersion>
         <springAiVersion>2.1.0</springAiVersion>
-        <mcpSdkVersion>2.2.0</mcpSdkVersion>
+        <mcpSdkVersion>2.2.1</mcpSdkVersion>
         <mcpSecurityVersion>0.1.15</mcpSecurityVersion>
         <dnsjavaVersion>3.7.1</dnsjavaVersion>
 
