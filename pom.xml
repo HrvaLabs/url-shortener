@@ -8,7 +8,7 @@
     <parent>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-starter-parent</artifactId>
-        <version>4.2.0</version>
+        <version>4.2.1</version>
         <relativePath/>
     </parent>
 
@@ -21,7 +21,7 @@
     <properties>
         <java.version>25</java.version>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-        <springdocVersion>3.2.1</springdocVersion>
+        <springdocVersion>3.3.0</springdocVersion>
         <jsonwebtokenVersion>0.13.0</jsonwebtokenVersion>
         <apacheCommonsVersion>3.22.0</apacheCommonsVersion>
         <commonsIoVersion>2.22.0</commonsIoVersion>
