@@ -36,7 +36,7 @@
         <dnsjavaVersion>3.7.1</dnsjavaVersion>
 
         <!-- Newer than Spring Boot 4.2.0 manages; drop it once Boot manages the same or newer -->
-        <tomcat.version>11.0.29</tomcat.version>
+        <tomcat.version>11.0.30</tomcat.version>
     </properties>
 
     <dependencyManagement>
