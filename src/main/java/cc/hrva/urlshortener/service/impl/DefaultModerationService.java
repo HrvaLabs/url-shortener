@@ -907,7 +907,11 @@ public class DefaultModerationService implements ModerationService {
 
     private void announceWhenByAdmin(final Url url, final String performedBy) {
         if (url.getBlockReason() == BlockReason.ADMIN && !SYSTEM.equals(performedBy) && url.getOwner() == null) {
-            eventPublisher.publishEvent(new LinkBlockedByAdmin(url.getId(), url.getLongUrl()));
+            try {
+                eventPublisher.publishEvent(new LinkBlockedByAdmin(url.getId(), url.getLongUrl()));
+            } catch (final RuntimeException exception) {
+                log.warn("Could not schedule the campaign check after a block urlId={} exception={}", url.getId(), exception.getClass().getName());
+            }
         }
     }
 

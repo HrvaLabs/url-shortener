@@ -1374,6 +1374,16 @@ class DefaultModerationServiceTest {
     }
 
     @Test
+    void aBlockIsAuditedWhenItsAnnouncementIsRefused() {
+        link(906L, "https://rover.usercontinue.help/a", null);
+        doThrow(new TaskRejectedException("shutting down")).when(eventPublisher).publishEvent(any(LinkBlockedByAdmin.class));
+
+        moderationService.blockLink(906L, BlockReason.ADMIN, null, ADMIN, "admin");
+
+        verify(auditLogService).log(eq(ADMIN), eq(AuditAction.BLOCK_LINK), anyString(), eq("906"), anyString());
+    }
+
+    @Test
     void onlyAnAdminsOwnBlockOfALinkWithoutAnAccountIsAnnounced() {
         link(30L, "https://example.org/owned", user(7L, "alice@example.com"));
         link(31L, "https://example.org/automatic", null);

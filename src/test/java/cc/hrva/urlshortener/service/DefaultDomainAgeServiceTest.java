@@ -53,6 +53,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
@@ -391,6 +392,57 @@ class DefaultDomainAgeServiceTest {
     }
 
     @Test
+    void aFreshRecordWithADateReplacesACachedFailure() {
+        rememberWrites();
+        fetcher.answer(BOOTSTRAP_URL, BOOTSTRAP);
+        fetcher.fail(DOMAIN_URL, "HTTP 429");
+        assertThat(domainAgeService.age(HOST)).isEqualTo(DomainAge.failed());
+
+        fetcher.answer(DOMAIN_URL, REGISTERED);
+        domainAgeService.records(List.of(HOST), true);
+
+        assertThat(domainAgeService.age(HOST)).isEqualTo(DomainAge.registered(LocalDate.of(2026, 9, 15)));
+    }
+
+    @Test
+    void aFreshRecordWithoutADateReplacesACachedFailure() {
+        rememberWrites();
+        fetcher.answer(BOOTSTRAP_URL, BOOTSTRAP);
+        fetcher.fail(DOMAIN_URL, "HTTP 429");
+        assertThat(domainAgeService.age(HOST)).isEqualTo(DomainAge.failed());
+
+        fetcher.answer(DOMAIN_URL, "{\"objectClassName\": \"domain\"}");
+        domainAgeService.records(List.of(HOST), true);
+
+        assertThat(domainAgeService.age(HOST)).isEqualTo(DomainAge.unknown());
+        verify(valueOperations).set(KEY, UNKNOWN, Duration.ofDays(1));
+    }
+
+    @Test
+    void aFreshRecordOfAnEndingWithoutRdapReplacesACachedFailure() {
+        rememberWrites();
+        fetcher.fail(BOOTSTRAP_URL, "HTTP 503");
+        assertThat(domainAgeService.age("www.njuskalo.hr")).isEqualTo(DomainAge.failed());
+
+        fetcher.answer(BOOTSTRAP_URL, BOOTSTRAP);
+        domainAgeService.records(List.of("www.njuskalo.hr"), true);
+
+        assertThat(domainAgeService.age("www.njuskalo.hr")).isEqualTo(DomainAge.unknown());
+    }
+
+    @Test
+    void aFreshLookupThatFailsAgainKeepsTheFailure() {
+        rememberWrites();
+        fetcher.answer(BOOTSTRAP_URL, BOOTSTRAP);
+        fetcher.fail(DOMAIN_URL, "HTTP 429");
+        assertThat(domainAgeService.age(HOST)).isEqualTo(DomainAge.failed());
+
+        domainAgeService.records(List.of(HOST), true);
+
+        assertThat(domainAgeService.age(HOST)).isEqualTo(DomainAge.failed());
+    }
+
+    @Test
     void aLookupThatFoundNoFreeWorkerSaysItFailed() throws Exception {
         fetcher.answer(BOOTSTRAP_URL, BOOTSTRAP);
         final var busy = occupyBothWorkers();
@@ -641,6 +693,13 @@ class DefaultDomainAgeServiceTest {
         return busy;
     }
 
+    private void rememberWrites() {
+        final var values = new ConcurrentHashMap<String, String>();
+        when(valueOperations.get(anyString())).thenAnswer(invocation -> values.get(invocation.<String>getArgument(0)));
+        doAnswer(invocation -> values.put(invocation.getArgument(0), invocation.getArgument(1)))
+                .when(valueOperations).set(anyString(), anyString(), any(Duration.class));
+    }
+
     private static String fixture(final String name) {
         try (var input = DefaultDomainAgeServiceTest.class.getResourceAsStream("/rdap/" + name)) {
             return new String(input.readAllBytes(), StandardCharsets.UTF_8);
@@ -696,6 +755,7 @@ class DefaultDomainAgeServiceTest {
         }
 
         private void answer(final String url, final String body) {
+            failures.remove(url);
             answers.put(url, body);
         }
 

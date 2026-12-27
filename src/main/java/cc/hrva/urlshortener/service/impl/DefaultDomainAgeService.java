@@ -186,6 +186,7 @@ public class DefaultDomainAgeService implements DomainAgeService {
         }
         final var baseUrl = baseUrls.get(StringUtils.substringAfterLast(domain, "."));
         if (baseUrl == null) {
+            writeAge(domain, Optional.empty());
             return cachedAs(DomainRecord.noRdapServer(domain));
         }
 
@@ -195,9 +196,7 @@ public class DefaultDomainAgeService implements DomainAgeService {
                 throw new IllegalStateException("not an RDAP domain answer");
             }
             final var record = cachedAs(RdapAnswers.found(domain, answer));
-            if (record.registeredOn() != null) {
-                write(KEY_PREFIX + domain, record.registeredOn().toString(), REGISTERED_TIME_TO_LIVE);
-            }
+            writeAge(domain, Optional.ofNullable(record.registeredOn()));
             return record;
         } catch (final UrlValidationException exception) {
             if (NOT_FOUND.equals(exception.getMessage())) {
@@ -250,8 +249,7 @@ public class DefaultDomainAgeService implements DomainAgeService {
             lookupExecutor.execute(lookup);
             final var registeredOn = lookup.get(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
             if (caching) {
-                write(KEY_PREFIX + domain, registeredOn.map(LocalDate::toString).orElse(UNKNOWN),
-                        registeredOn.isPresent() ? REGISTERED_TIME_TO_LIVE : UNKNOWN_TIME_TO_LIVE);
+                writeAge(domain, registeredOn);
             }
             return registeredOn.map(DomainAge::registered).orElseGet(DomainAge::unknown);
         } catch (final RejectedExecutionException exception) {
@@ -273,6 +271,11 @@ public class DefaultDomainAgeService implements DomainAgeService {
             Thread.currentThread().interrupt();
             return DomainAge.failed();
         }
+    }
+
+    private void writeAge(final String domain, final Optional<LocalDate> registeredOn) {
+        write(KEY_PREFIX + domain, registeredOn.map(LocalDate::toString).orElse(UNKNOWN),
+                registeredOn.isPresent() ? REGISTERED_TIME_TO_LIVE : UNKNOWN_TIME_TO_LIVE);
     }
 
     private DomainAge failed(final String domain, final boolean caching) {
