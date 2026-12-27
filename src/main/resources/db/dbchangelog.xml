@@ -62,5 +62,6 @@
     <include file="classpath:/db/changelog/054-url-via-shortener.xml"/>
     <include file="classpath:/db/changelog/055-alias-lower-index.xml"/>
     <include file="classpath:/db/changelog/056-signup-source.xml"/>
+    <include file="classpath:/db/changelog/057-phishing-database-address.xml"/>
 
 </databaseChangeLog>

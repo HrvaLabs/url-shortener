@@ -109,7 +109,7 @@ class DynamicLinkChecksSchemaTest {
                         tuple("PhishTank", SourceKind.LINKS, BlocklistAction.BLOCK,
                                 "https://data.phishtank.com/data/online-valid.csv", List.of(), 6),
                         tuple("Phishing.Database domains", SourceKind.DOMAINS, BlocklistAction.FLAG,
-                                "https://raw.githubusercontent.com/Phishing-Database/Phishing.Database/master/phishing-domains-ACTIVE.txt",
+                                "https://phish.co.za/latest/phishing-domains-ACTIVE.txt",
                                 List.of(), 24));
         assertThat(blocklistSourceRepository.findAll()).filteredOn(source -> source.getAction() != BlocklistAction.TRUST).hasSize(10);
         assertThat(blocklistSourceRepository.findByEnabledTrue()).filteredOn(source -> source.getAction() != BlocklistAction.TRUST).hasSize(9);
