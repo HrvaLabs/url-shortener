@@ -67,7 +67,7 @@ class LinkWarningViewTest {
                 .contains("<title>This link was made without an account &middot; hrva.cc</title>")
                 .contains("<h1>This link was made without an account. It goes to:</h1>")
                 .contains("<p class=\"destination\" style=\"overflow-wrap:anywhere\">https://xdvqnxj.com/login</p>")
-                .contains("<p class=\"note\">The site is new or its name looks machine-made. Continue only if this is the address you expected.</p>")
+                .contains("<p class=\"note\">The site may be new or its name looks machine-made. Continue only if this is the address you expected.</p>")
                 .contains("word-break: break-all;")
                 .doesNotContain("letters outside A to Z")
                 .contains("<a href=\"https://xdvqnxj.com/login\" rel=\"nofollow\" class=\"continue\">Continue to xdvqnxj.com</a>")
@@ -83,7 +83,7 @@ class LinkWarningViewTest {
         assertThat(body)
                 .contains("<h1>This link was made without an account. It goes to:</h1>")
                 .contains("<p class=\"note\">hrva.cc is checking this link. Continue only if this is the address you expected.</p>")
-                .doesNotContain("The site is new or its name looks machine-made.")
+                .doesNotContain("The site may be new or its name looks machine-made.")
                 .contains("<a href=\"https://radarkobiet.pl/\" rel=\"nofollow\" class=\"continue\">Continue to radarkobiet.pl</a>")
                 .contains("<a href=\"https://hrva.cc/report?s=abc\" class=\"report\">Report this link</a>");
     }
@@ -93,7 +93,7 @@ class LinkWarningViewTest {
         final var body = render(page("https://xdvqnxj.com/login", "https://xdvqnxj.com/login"), "GET").getContentAsString();
 
         assertThat(body)
-                .contains("<p class=\"note\">The site is new or its name looks machine-made. Continue only if this is the address you expected.</p>")
+                .contains("<p class=\"note\">The site may be new or its name looks machine-made. Continue only if this is the address you expected.</p>")
                 .doesNotContain("hrva.cc is checking this link.");
     }
 
