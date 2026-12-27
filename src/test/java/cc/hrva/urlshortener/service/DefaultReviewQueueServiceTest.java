@@ -323,6 +323,58 @@ class DefaultReviewQueueServiceTest {
     }
 
     @Test
+    void aReviewOpenOnlyForAFailedAgeLookupIsClosed() {
+        final var open = waitingReview("domain age lookup failed", "high-risk domain ending .shop");
+
+        assertThat(reviewQueueService.resolveOpenWithOnlyAFailedAgeLookup(url)).isTrue();
+
+        assertThat(open.getResolution()).isEqualTo(ReviewResolution.OK);
+        assertThat(open.getResolvedBy()).isEqualTo("system");
+        verify(reviewWarningPage).clearAfterReview(287L);
+    }
+
+    @Test
+    void aFailedAgeLookupNextToAnotherReasonStaysOpen() {
+        final var open = waitingReview("domain age lookup failed", "high-risk domain ending .shop", LURE);
+
+        assertThat(reviewQueueService.resolveOpenWithOnlyAFailedAgeLookup(url)).isFalse();
+
+        assertThat(open.getResolvedAt()).isNull();
+        verifyNoInteractions(reviewWarningPage);
+    }
+
+    @Test
+    void aFailedAgeLookupAVisitorAlsoReportedStaysOpen() {
+        final var open = waitingReview("domain age lookup failed", REPORTED_PHISHING);
+
+        assertThat(reviewQueueService.resolveOpenWithOnlyAFailedAgeLookup(url)).isFalse();
+        assertThat(open.getResolvedAt()).isNull();
+    }
+
+    @Test
+    void aReviewWithoutAFailedAgeLookupStaysOpen() {
+        final var open = waitingReview("high-risk domain ending .shop");
+
+        assertThat(reviewQueueService.resolveOpenWithOnlyAFailedAgeLookup(url)).isFalse();
+        assertThat(open.getResolvedAt()).isNull();
+    }
+
+    @Test
+    void noOpenReviewIsNotClosedForAFailedAgeLookup() {
+        when(linkReviewRepository.findByUrlAndResolvedAtIsNull(url)).thenReturn(List.of());
+
+        assertThat(reviewQueueService.resolveOpenWithOnlyAFailedAgeLookup(url)).isFalse();
+        verifyNoInteractions(reviewWarningPage);
+    }
+
+    private LinkReview waitingReview(final String... reasons) {
+        final var review = LinkReview.builder().id(1L).url(url).reasons(String.join("\n", reasons)).systemFlagged(true)
+                .flaggedAt(LocalDateTime.now()).build();
+        when(linkReviewRepository.findByUrlAndResolvedAtIsNull(url)).thenReturn(List.of(review));
+        return review;
+    }
+
+    @Test
     void closingWithoutAnOpenReviewLeavesTheLinkAlone() {
         reviewQueueService.resolveOpen(url, ReviewResolution.LINK_BLOCKED, "admin@hrva.cc");
 

@@ -18,6 +18,7 @@ public interface ReviewQueueService {
     void report(Url url, ReportCategory category, String details);
     void resolveOpen(Url url, ReviewResolution resolution, String resolvedBy);
     int resolveOpenWithOnlyRetiredReasons();
+    boolean resolveOpenWithOnlyAFailedAgeLookup(Url url);
     void inspectAgainIfOpen(Url url);
     Page<LinkReview> open(Pageable pageable, String reason);
     Page<ReviewEntryResponse> openEntries(Pageable pageable, String reason, Integer olderThanDays, String search);

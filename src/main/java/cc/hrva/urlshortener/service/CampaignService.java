@@ -6,6 +6,7 @@ import cc.hrva.urlshortener.dto.campaign.CampaignDetailResponse;
 import cc.hrva.urlshortener.dto.campaign.CampaignLinkResponse;
 import cc.hrva.urlshortener.dto.campaign.CampaignResponse;
 import cc.hrva.urlshortener.service.campaign.UrlShape;
+import cc.hrva.urlshortener.service.moderation.LinkBlockedByAdmin;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.data.domain.Page;
@@ -20,6 +21,8 @@ public interface CampaignService {
     void addHeldLink(long campaignId, long urlId, String domain);
 
     void recordAnonymousLink(long urlId, String longUrl, LinkVerdict.Outcome outcome);
+
+    void linkBlockedByAdmin(LinkBlockedByAdmin event);
 
     Page<CampaignResponse> campaigns(String search, Pageable pageable);
 

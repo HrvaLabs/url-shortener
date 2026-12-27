@@ -15,6 +15,7 @@ public final class ReviewReasons {
     public static final String SIGN_IN_FORM_NEW_ACCOUNT = "Sign-in form on a link from a new account";
     public static final String SIGN_IN_FORM_ACCOUNT = "Sign-in form on a link from an account";
     public static final String SIGN_IN_CHECK_COULD_NOT_RUN = "Sign-in form check couldn't run on a link from a new account";
+    public static final String AGE_LOOKUP_FAILED = "domain age lookup failed";
     private static final String VISITOR_REPORT_PREFIX = VISITOR_REPORT + ": ";
     private static final Set<String> SIGN_IN_FORM_REASONS = Set.of(SIGN_IN_FORM, SIGN_IN_FORM_NEW_ACCOUNT, SIGN_IN_FORM_ACCOUNT, SIGN_IN_CHECK_COULD_NOT_RUN);
 

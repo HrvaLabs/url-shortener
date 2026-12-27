@@ -63,6 +63,7 @@ import cc.hrva.urlshortener.service.UrlService;
 import cc.hrva.urlshortener.service.UserService;
 import cc.hrva.urlshortener.service.alias.AliasRules;
 import cc.hrva.urlshortener.service.burst.CreatedLink;
+import cc.hrva.urlshortener.service.campaign.UrlShape;
 import cc.hrva.urlshortener.service.campaign.UrlShapes;
 import cc.hrva.urlshortener.service.dnsfilter.DnsFilterCheckService;
 import cc.hrva.urlshortener.service.domain.CustomDomainHostnames;
@@ -74,6 +75,7 @@ import cc.hrva.urlshortener.service.domain.UrlCacheKeys;
 import cc.hrva.urlshortener.service.inspection.LinkInspectionService;
 import cc.hrva.urlshortener.service.linksignal.AnonymousLinkSignals;
 import cc.hrva.urlshortener.service.linksignal.AnonymousLinkSignals.Signals;
+import cc.hrva.urlshortener.service.linksignal.DomainAgeRetry;
 import cc.hrva.urlshortener.service.ratelimit.RateLimiter;
 import cc.hrva.urlshortener.service.ratelimit.RateLimiterUnavailableException;
 import cc.hrva.urlshortener.service.settings.SettingKey;
@@ -218,6 +220,7 @@ public class DefaultUrlService implements UrlService {
     private final SettingsService settingsService;
     private final PlatformTransactionManager transactionManager;
     private final AnonymousLinkSignals anonymousLinkSignals;
+    private final DomainAgeRetry domainAgeRetry;
     private final TemplateEngine templateEngine;
     private final HumanCheckService humanCheckService;
     private final SignInFormCheckService signInFormCheckService;
@@ -255,7 +258,7 @@ public class DefaultUrlService implements UrlService {
                 ? anonymousLinkSignals.signalsFor(url.getLongUrl(), verdict.outcome())
                 : Signals.none();
 
-        final var newWarningPageLink = new AtomicReference<Long>();
+        final var made = new AtomicReference<MadeLink>();
         final var created = Objects.requireNonNull(transactionOperations.execute(status -> {
             if (currentUser != null) {
                 url.setDomain(resolveAndLockDomain(createUrlDto.getDomain(), currentUser));
@@ -267,8 +270,8 @@ public class DefaultUrlService implements UrlService {
             applyAnonymousMaximums(url);
             return heldShape.isPresent()
                     ? holdNewAnonymousLink(url, heldShape.get())
-                    : Optional.of(madeWithoutAnAccount(createUrlForAnonymousUser(url, verdict, signals), signals, newWarningPageLink));
-        })).orElseGet(() -> saveNoLongerHeld(url, verdict, newWarningPageLink));
+                    : Optional.of(madeWithoutAnAccount(createUrlForAnonymousUser(url, verdict, signals), signals, made));
+        })).orElseGet(() -> saveNoLongerHeld(url, verdict, made));
         checkRedirectsLater(created.id());
         checkDnsFiltersLater(created.id());
         if (currentUser != null && !AdminTwoStep.hasAdminPowers(currentUser)) {
@@ -277,7 +280,7 @@ public class DefaultUrlService implements UrlService {
         reportCreated(created, CreatedLink.creatorOf(currentUser != null ? currentUser.getId() : null, clientIP), verdict);
         if (currentUser == null) {
             reportAnonymousShape(created, verdict);
-            Optional.ofNullable(newWarningPageLink.get()).ifPresent(this::checkSignInFormLater);
+            Optional.ofNullable(made.get()).ifPresent(this::checkMadeLinkLater);
         }
         return created;
     }
@@ -868,6 +871,15 @@ public class DefaultUrlService implements UrlService {
         }
     }
 
+    private void checkMadeLinkLater(final MadeLink made) {
+        if (made.isNew() && made.signals().warningPage()) {
+            checkSignInFormLater(made.urlId());
+        }
+        if (!made.signals().failedAgeReasons().isEmpty()) {
+            domainAgeRetry.later(made.urlId());
+        }
+    }
+
     private void checkSignInFormLater(final long urlId) {
         try {
             signInFormCheckService.checkLater(urlId);
@@ -1384,17 +1396,20 @@ public class DefaultUrlService implements UrlService {
             return Optional.empty();
         }
         final var host = DomainNames.hostOf(longUrl).filter(candidate -> !DomainNames.isIpLiteral(candidate));
-        final var shape = UrlShapes.of(longUrl);
-        if (host.isEmpty() || shape.isEmpty()) {
+        if (host.isEmpty()) {
             return Optional.empty();
         }
+        final var domain = DomainNames.registrableDomain(host.get());
         try {
-            return campaignService.holdingCampaignId(shape.get())
-                    .map(campaignId -> new HeldShape(campaignId, shape.get().display(), DomainNames.registrableDomain(host.get())));
+            return UrlShapes.of(longUrl).flatMap(shape -> heldShape(shape, domain)).or(() -> heldShape(UrlShape.ofDomain(domain), domain));
         } catch (final RuntimeException exception) {
             log.warn("Campaign hold check skipped exception={}", exception.getClass().getName());
             return Optional.empty();
         }
+    }
+
+    private Optional<HeldShape> heldShape(final UrlShape shape, final String domain) {
+        return campaignService.holdingCampaignId(shape).map(campaignId -> new HeldShape(campaignId, shape.display(), domain));
     }
 
     private Optional<UrlResponse> holdNewAnonymousLink(final Url url, final HeldShape held) {
@@ -1414,17 +1429,15 @@ public class DefaultUrlService implements UrlService {
         return Optional.of(UrlResponse.from(saved).asCreated());
     }
 
-    private UrlResponse saveNoLongerHeld(final Url url, final LinkVerdict verdict, final AtomicReference<Long> newWarningPageLink) {
+    private UrlResponse saveNoLongerHeld(final Url url, final LinkVerdict verdict, final AtomicReference<MadeLink> made) {
         final var signals = anonymousLinkSignals.signalsFor(url.getLongUrl(), verdict.outcome());
         return Objects.requireNonNull(transactionOperations.execute(status ->
-                madeWithoutAnAccount(createUrlForAnonymousUser(url, verdict, signals), signals, newWarningPageLink)));
+                madeWithoutAnAccount(createUrlForAnonymousUser(url, verdict, signals), signals, made)));
     }
 
-    private static UrlResponse madeWithoutAnAccount(final AnonymousLink made, final Signals signals, final AtomicReference<Long> newWarningPageLink) {
-        if (made.isNew() && signals.warningPage()) {
-            newWarningPageLink.set(made.url().getId());
-        }
-        return UrlResponse.from(made.url());
+    private static UrlResponse madeWithoutAnAccount(final AnonymousLink link, final Signals signals, final AtomicReference<MadeLink> made) {
+        made.set(new MadeLink(link.url().getId(), link.isNew(), signals));
+        return UrlResponse.from(link.url());
     }
 
     private AnonymousLink createUrlForAnonymousUser(final Url url, final LinkVerdict verdict, final Signals signals) {
@@ -1475,7 +1488,7 @@ public class DefaultUrlService implements UrlService {
 
     private void queueIfFlagged(final Url url, final LinkVerdict verdict, final Signals signals) {
         final var randomLooking = signals.randomLooking() && settingsService.isOn(SettingKey.RANDOM_DOMAIN_REVIEW);
-        if (verdict.outcome() != LinkVerdict.Outcome.FLAG && !randomLooking) {
+        if (verdict.outcome() != LinkVerdict.Outcome.FLAG && !randomLooking && signals.failedAgeReasons().isEmpty()) {
             return;
         }
         final var reasons = new ArrayList<String>();
@@ -1485,6 +1498,10 @@ public class DefaultUrlService implements UrlService {
         if (randomLooking) {
             reasons.add(AnonymousLinkSignals.RANDOM_LOOKING_DOMAIN);
             log.info("Link without an account to a random-looking domain sent to review urlId={}", url.getId());
+        }
+        if (!signals.failedAgeReasons().isEmpty()) {
+            reasons.addAll(signals.failedAgeReasons());
+            log.info("Link without an account sent to review because its domain age lookup failed urlId={}", url.getId());
         }
         reviewQueueService.flag(url, reasons);
     }
@@ -1500,6 +1517,8 @@ public class DefaultUrlService implements UrlService {
     }
 
     private record AnonymousLink(Url url, boolean isNew) {}
+
+    private record MadeLink(long urlId, boolean isNew, Signals signals) {}
 
     private record LinkPlace(Long domainId, String hostname, String alias) {
 

@@ -8,6 +8,7 @@ import cc.hrva.urlshortener.client.FetchResult;
 import cc.hrva.urlshortener.client.PublicHttpFetcher;
 import cc.hrva.urlshortener.exception.UrlValidationException;
 import cc.hrva.urlshortener.service.impl.DefaultDomainAgeService;
+import cc.hrva.urlshortener.service.rdap.DomainAge;
 import cc.hrva.urlshortener.service.rdap.DomainRecord;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -68,6 +69,7 @@ class DefaultDomainAgeServiceTest {
     private static final String BOOTSTRAP_URL = "https://data.iana.org/rdap/dns.json";
     private static final String DOMAIN_URL = "https://rdap.example/domain/njuskaio.cam";
     private static final String UNKNOWN = "unknown";
+    private static final String FAILED = "failed";
     private static final long ONE_MEGABYTE = 1024L * 1024L;
     private static final Duration THREE_SECONDS = Duration.ofSeconds(3);
     private static final Instant NOW = Instant.parse("2026-10-21T10:00:00Z");
@@ -211,7 +213,7 @@ class DefaultDomainAgeServiceTest {
         assertThat(domainAgeService.registeredOn(HOST)).isEmpty();
 
         assertThat(fetcher.requestedUrls()).containsExactly(BOOTSTRAP_URL, DOMAIN_URL);
-        verify(valueOperations).set(KEY, UNKNOWN, Duration.ofHours(1));
+        verify(valueOperations).set(KEY, FAILED, Duration.ofHours(1));
     }
 
     @ParameterizedTest
@@ -222,7 +224,7 @@ class DefaultDomainAgeServiceTest {
 
         assertThat(domainAgeService.registeredOn(HOST)).isEmpty();
 
-        verify(valueOperations).set(KEY, UNKNOWN, Duration.ofHours(1));
+        verify(valueOperations).set(KEY, FAILED, Duration.ofHours(1));
         assertThat(fetcher.bodies).hasSize(2).allMatch(Files::notExists);
     }
 
@@ -231,7 +233,7 @@ class DefaultDomainAgeServiceTest {
         assertThat(domainAgeService.registeredOn(HOST)).isEmpty();
 
         assertThat(fetcher.requestedUrls()).containsExactly(BOOTSTRAP_URL);
-        verify(valueOperations).set(KEY, UNKNOWN, Duration.ofHours(1));
+        verify(valueOperations).set(KEY, FAILED, Duration.ofHours(1));
         verify(valueOperations, never()).set(eq(BOOTSTRAP_KEY), anyString(), any(Duration.class));
     }
 
@@ -243,7 +245,7 @@ class DefaultDomainAgeServiceTest {
         assertThat(domainAgeService.registeredOn(HOST)).isEmpty();
 
         assertThat(fetcher.requestedUrls()).containsExactly(BOOTSTRAP_URL);
-        verify(valueOperations).set(KEY, UNKNOWN, Duration.ofHours(1));
+        verify(valueOperations).set(KEY, FAILED, Duration.ofHours(1));
         verify(valueOperations, never()).set(eq(BOOTSTRAP_KEY), anyString(), any(Duration.class));
     }
 
@@ -258,7 +260,7 @@ class DefaultDomainAgeServiceTest {
 
         assertThat(registeredOn).isEmpty();
         assertThat(elapsed).isGreaterThanOrEqualTo(THREE_SECONDS).isLessThan(Duration.ofSeconds(6));
-        verify(valueOperations).set(KEY, UNKNOWN, Duration.ofHours(1));
+        verify(valueOperations).set(KEY, FAILED, Duration.ofHours(1));
         assertThat(fetcher.interrupted.await(2, TimeUnit.SECONDS)).isTrue();
     }
 
@@ -275,8 +277,8 @@ class DefaultDomainAgeServiceTest {
         assertThat(elapsed).isGreaterThanOrEqualTo(THREE_SECONDS).isLessThan(Duration.ofSeconds(6));
         assertThat(fetcher.requestedUrls()).doesNotContain("https://rdap.example/domain/queued.cam");
         CompletableFuture.allOf(busy).get(6, TimeUnit.SECONDS);
-        verify(valueOperations).set("rdap:busy0.cam", UNKNOWN, Duration.ofHours(1));
-        verify(valueOperations).set("rdap:busy1.cam", UNKNOWN, Duration.ofHours(1));
+        verify(valueOperations).set("rdap:busy0.cam", FAILED, Duration.ofHours(1));
+        verify(valueOperations).set("rdap:busy1.cam", FAILED, Duration.ofHours(1));
         verify(valueOperations, never()).set(eq("rdap:queued.cam"), anyString(), any(Duration.class));
     }
 
@@ -304,7 +306,7 @@ class DefaultDomainAgeServiceTest {
 
         assertThat(domainAgeService.registeredOn(HOST)).isEmpty();
 
-        verify(valueOperations).set(KEY, UNKNOWN, Duration.ofHours(1));
+        verify(valueOperations).set(KEY, FAILED, Duration.ofHours(1));
         assertThat(logEvents.list).extracting(ILoggingEvent::getLevel).containsExactly(Level.INFO);
     }
 
@@ -347,6 +349,55 @@ class DefaultDomainAgeServiceTest {
 
         assertThat(fetcher.requests).isEmpty();
         verify(valueOperations, never()).set(anyString(), anyString(), any(Duration.class));
+    }
+
+    @Test
+    void aRefusedLookupSaysItFailed() {
+        fetcher.answer(BOOTSTRAP_URL, BOOTSTRAP);
+        fetcher.fail(DOMAIN_URL, "HTTP 429");
+
+        assertThat(domainAgeService.age(HOST)).isEqualTo(DomainAge.failed());
+
+        verify(valueOperations).set(KEY, FAILED, Duration.ofHours(1));
+    }
+
+    @Test
+    void aRegistryThatPublishesNoDateDidNotFail() {
+        fetcher.answer(BOOTSTRAP_URL, BOOTSTRAP);
+        fetcher.answer(DOMAIN_URL, "{\"objectClassName\": \"domain\"}");
+
+        assertThat(domainAgeService.age(HOST)).isEqualTo(DomainAge.unknown());
+        assertThat(domainAgeService.age("www.njuskalo.hr")).isEqualTo(DomainAge.unknown());
+        assertThat(domainAgeService.age("203.0.113.7")).isEqualTo(DomainAge.unknown());
+    }
+
+    @Test
+    void aKnownDateIsNoFailure() {
+        when(valueOperations.get(KEY)).thenReturn("2026-09-15");
+
+        assertThat(domainAgeService.age(HOST)).isEqualTo(DomainAge.registered(LocalDate.of(2026, 9, 15)));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"failed, true", "unknown, false"})
+    void aCachedFailureStaysAFailureWithoutFetching(final String cached, final boolean failed) {
+        when(valueOperations.get(KEY)).thenReturn(cached);
+
+        assertThat(domainAgeService.age(HOST).lookupFailed()).isEqualTo(failed);
+        assertThat(domainAgeService.registeredOn(HOST)).isEmpty();
+
+        assertThat(fetcher.requests).isEmpty();
+        verify(valueOperations, never()).set(anyString(), anyString(), any(Duration.class));
+    }
+
+    @Test
+    void aLookupThatFoundNoFreeWorkerSaysItFailed() throws Exception {
+        fetcher.answer(BOOTSTRAP_URL, BOOTSTRAP);
+        final var busy = occupyBothWorkers();
+
+        assertThat(domainAgeService.age("queued.cam")).isEqualTo(DomainAge.failed());
+
+        CompletableFuture.allOf(busy).get(6, TimeUnit.SECONDS);
     }
 
     @Test

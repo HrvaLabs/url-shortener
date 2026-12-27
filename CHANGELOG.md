@@ -4,6 +4,19 @@ All notable changes to hrva.cc — the URL shortener.
 
 ---
 
+## [v2.42] — 2026-12-28
+
+Links to a new phishing domain are held sooner, a failed domain age lookup no longer lets a link through unchecked, and the Phishing.Database blocklist loads again.
+
+### 🔧 Admin
+- Links made without an account to one domain under 30 days old now count as a campaign, whatever their paths, once there are as many as Same-shape alert: links in Settings (3 unless changed). They are held, listed on the Campaigns page and announced once in Discord.
+- After an admin blocks a link made without an account to a domain under 30 days old, the next links to that domain made without an account are held. Allow this shape on the Campaigns page stops it.
+- When the age of a domain with a high-risk ending can't be looked up, a link made without an account to it shows the warning page and goes to the review queue. The lookup is tried again every 5 minutes, up to 3 times. If the domain turns out to be old and nothing else was found, the review closes and the warning page goes away.
+- Allowing a campaign no longer restores links that another campaign still holds.
+- The Phishing.Database blocklist downloads from its new address, https://phish.co.za, after its old one on GitHub stopped working on December 22.
+
+---
+
 ## [v2.41] — 2026-11-24
 
 Countries now show on a world map.

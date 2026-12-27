@@ -174,7 +174,7 @@ class SettingValuesTest {
     void theSameShapeAlertIsASafetySwitchThatAlsoStopsHolds() {
         assertThat(SettingKey.SAME_SHAPE_ALERT.isSafety()).isTrue();
         assertThat(SettingKey.SAME_SHAPE_ALERT.getDescription()).isEqualTo("A Discord alert and a Campaigns row when links without an account share "
-                + "one URL shape across several domains. Off also stops holds.");
+                + "one URL shape across several domains, or go to one domain under 30 days old. Off also stops holds.");
     }
 
     @Test
@@ -182,7 +182,8 @@ class SettingValuesTest {
         assertThat(SettingKey.CAMPAIGN_HOLD).extracting(SettingKey::getGroup, SettingKey::getType, SettingKey::getLabel, SettingKey::getDescription,
                         SettingKey::getParent, SettingKey::isSafety)
                 .containsExactly(SettingGroup.ALERTS, SettingType.SWITCH, "Hold links with a campaign URL shape",
-                        "Holds the links of a same-shape alert. Off still sends the alert and lists the campaign.", SettingKey.SAME_SHAPE_ALERT, true);
+                        "Holds the links of a same-shape alert, and new links to a domain under 30 days old after an admin blocks a link there. "
+                                + "Off still sends the alert and lists the campaign.", SettingKey.SAME_SHAPE_ALERT, true);
         assertThat(SettingKey.CAMPAIGN_HOLD_DAYS).extracting(SettingKey::getGroup, SettingKey::getType, SettingKey::getLabel, SettingKey::getDescription,
                         SettingKey::getParent, SettingKey::isSafety, SettingKey::getMin, SettingKey::getMax, SettingKey::getUnit)
                 .containsExactly(SettingGroup.ALERTS, SettingType.NUMBER, "Campaign hold: days",
@@ -243,7 +244,8 @@ class SettingValuesTest {
         assertThat(SettingKey.WARNING_PAGE).extracting(SettingKey::getGroup, SettingKey::getType, SettingKey::getLabel, SettingKey::getDescription,
                         SettingKey::getParent, SettingKey::isSafety)
                 .containsExactly(SettingGroup.SAFETY, SettingType.SWITCH, "Warning page before risky links without an account",
-                        "Shows the destination first for young or random-looking domains.", null, true);
+                        "Shows the destination first for young or random-looking domains, and for high-risk endings whose domain age lookup failed.",
+                        null, true);
         assertThat(SettingKey.WARNING_PAGE_MAX_AGE_DAYS).extracting(SettingKey::getGroup, SettingKey::getType, SettingKey::getLabel,
                         SettingKey::getDescription, SettingKey::getParent, SettingKey::isSafety, SettingKey::getMin, SettingKey::getMax, SettingKey::getUnit,
                         SettingKey::isNullable)

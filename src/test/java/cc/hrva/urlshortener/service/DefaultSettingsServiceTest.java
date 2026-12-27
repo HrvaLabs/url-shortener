@@ -571,7 +571,7 @@ class DefaultSettingsServiceTest {
         final var json = JsonMapper.builder().build().valueToTree(response(SettingKey.CAMPAIGN_LINKS));
         assertThat(json).isEqualTo(JsonMapper.builder().build().readTree("""
                 {"key":"CAMPAIGN_LINKS","group":"ALERTS","type":"NUMBER","label":"Same-shape alert: links",
-                 "description":"Links without an account that share one URL shape.","parent":"SAME_SHAPE_ALERT","safety":false,
+                 "description":"Links without an account that share one URL shape, or go to one domain under 30 days old.","parent":"SAME_SHAPE_ALERT","safety":false,
                  "value":3,"defaultValue":3,"changed":false,"changedBy":null,"changedAt":null,
                  "min":2,"max":50,"nullable":false,"noneLabel":null,"unit":"links","available":true,"unavailableReason":null}
                 """));

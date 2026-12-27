@@ -215,6 +215,24 @@ class CampaignSchemaTest {
     }
 
     @Test
+    void theLinksAnotherHoldingCampaignHoldsAreFound() {
+        final var allowed = campaignRepository.saveAndFlush(campaign(SHAPE_KEY, "/wqamhcsom", List.of("r", "t"))).getId();
+        final var holding = campaignRepository.saveAndFlush(campaign("b".repeat(64), "payreceive.shop", List.of())).getId();
+        final var alertOnly = campaign("c".repeat(64), "/login", List.of());
+        alertOnly.setStatus(CampaignStatus.ALERT_ONLY);
+        final var alertOnlyId = campaignRepository.saveAndFlush(alertOnly).getId();
+        final var both = link("aaa");
+        final var onlyHere = link("bbb");
+        final var alsoAlerted = link("ccc");
+        final var onlyThere = link("ddd");
+        campaignLinkRepository.saveAllAndFlush(List.of(campaignLink(allowed, both, "payreceive.shop"), campaignLink(allowed, onlyHere, "a.com"),
+                campaignLink(allowed, alsoAlerted, "b.com"), campaignLink(holding, both, "payreceive.shop"),
+                campaignLink(holding, onlyThere, "payreceive.shop"), campaignLink(alertOnlyId, alsoAlerted, "b.com")));
+
+        assertThat(campaignLinkRepository.findUrlIdsHeldByAnotherCampaign(List.of(both, onlyHere, alsoAlerted), allowed)).containsExactly(both);
+    }
+
+    @Test
     void aCampaignLinkNeedsAnExistingLink() {
         final var campaignId = campaignRepository.saveAndFlush(campaign(SHAPE_KEY, "/wqamhcsom", List.of("r", "t"))).getId();
 

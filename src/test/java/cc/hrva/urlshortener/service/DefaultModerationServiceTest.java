@@ -46,6 +46,7 @@ import cc.hrva.urlshortener.service.domain.CustomDomainModeration;
 import cc.hrva.urlshortener.service.domain.LifecycleOutcome;
 import cc.hrva.urlshortener.service.domain.UrlCache;
 import cc.hrva.urlshortener.service.impl.DefaultModerationService;
+import cc.hrva.urlshortener.service.moderation.LinkBlockedByAdmin;
 import cc.hrva.urlshortener.service.moderation.ReviewWarningPage;
 import cc.hrva.urlshortener.service.settings.SettingsServiceFixtures;
 import cc.hrva.urlshortener.util.ReviewReasons;
@@ -1342,6 +1343,51 @@ class DefaultModerationServiceTest {
 
         assertThat(links.get(30L).getBlockReason()).isEqualTo(BlockReason.ADMIN);
         verify(eventPublisher, never()).publishEvent(any(AdminAlertEvent.class));
+    }
+
+    @Test
+    void anAdminBlockingALinkWithoutAnAccountIsAnnounced() {
+        link(906L, "https://rover.usercontinue.help/uJWcXPLSnB", null);
+        link(907L, "https://rover.usercontinue.help/other", null);
+        link(908L, "https://rover.usercontinue.help/bulk", null);
+        openReviews(908L);
+
+        moderationService.blockLink(906L, BlockReason.ADMIN, null, ADMIN, "admin");
+        moderationService.resolveReview(907L, ReviewAction.BLOCK_LINK, null, ADMIN, "admin");
+        moderationService.resolveReviews(List.of(908L), ReviewAction.BLOCK_LINK, ADMIN, "admin");
+
+        verify(eventPublisher).publishEvent(new LinkBlockedByAdmin(906L, "https://rover.usercontinue.help/uJWcXPLSnB"));
+        verify(eventPublisher).publishEvent(new LinkBlockedByAdmin(907L, "https://rover.usercontinue.help/other"));
+        verify(eventPublisher).publishEvent(new LinkBlockedByAdmin(908L, "https://rover.usercontinue.help/bulk"));
+    }
+
+    @Test
+    void anAdminBlockingAHeldLinkIsAnnounced() {
+        held(906L, "https://rover.usercontinue.help/a");
+        held(907L, "https://rover.usercontinue.help/b");
+
+        moderationService.blockLink(906L, BlockReason.ADMIN, null, ADMIN, "admin");
+        moderationService.resolveReview(907L, ReviewAction.BLOCK_LINK, null, ADMIN, "admin");
+
+        verify(eventPublisher).publishEvent(new LinkBlockedByAdmin(906L, "https://rover.usercontinue.help/a"));
+        verify(eventPublisher).publishEvent(new LinkBlockedByAdmin(907L, "https://rover.usercontinue.help/b"));
+    }
+
+    @Test
+    void onlyAnAdminsOwnBlockOfALinkWithoutAnAccountIsAnnounced() {
+        link(30L, "https://example.org/owned", user(7L, "alice@example.com"));
+        link(31L, "https://example.org/automatic", null);
+        link(32L, "https://jofogas.cards/login", null);
+        blocked(33L, "https://example.org/already", BlockReason.BLOCKLIST, null);
+        link(34L, "https://example.org/campaign", null);
+
+        moderationService.blockLink(30L, BlockReason.ADMIN, null, ADMIN, "admin");
+        moderationService.blockLink(31L, BlockReason.BLOCKLIST, "URLhaus", "system", "nightly");
+        moderationService.blockDomain("jofogas.cards", "phishing wave", ADMIN, "admin", 50);
+        moderationService.blockLink(33L, BlockReason.ADMIN, "again", ADMIN, "admin");
+        moderationService.holdForCampaign(34L, CAMPAIGN_ID, "/wqamhcsom?r&t");
+
+        verify(eventPublisher, never()).publishEvent(any(LinkBlockedByAdmin.class));
     }
 
     @Test

@@ -237,6 +237,22 @@ public class DefaultReviewQueueService implements ReviewQueueService {
         return resolved;
     }
 
+    @Override
+    @Transactional
+    public boolean resolveOpenWithOnlyAFailedAgeLookup(final Url url) {
+        final var open = linkReviewRepository.findByUrlAndResolvedAtIsNull(url);
+        if (open.isEmpty() || !open.stream().allMatch(DefaultReviewQueueService::onlyAFailedAgeLookup)) {
+            return false;
+        }
+        resolveOpen(url, ReviewResolution.OK, SYSTEM);
+        return true;
+    }
+
+    private static boolean onlyAFailedAgeLookup(final LinkReview review) {
+        return review.isSystemFlagged() && !review.isNotice()
+                && SuspiciousUrlService.deciding(reasonsOf(review)).equals(List.of(ReviewReasons.AGE_LOOKUP_FAILED));
+    }
+
     private static boolean onlyRetiredReasons(final LinkReview review, final Set<String> shortenerLists) {
         final var reasons = reasonsOf(review);
         return review.isSystemFlagged() && !review.isNotice() && !reasons.isEmpty()

@@ -32,6 +32,15 @@ public sealed interface AdminAlertEvent {
 
     }
 
+    record DomainHeld(long campaignId, String domain, int links, boolean afterBlock, Duration window, List<String> exampleAliases, boolean holding,
+                      int holdDays) implements AdminAlertEvent {
+
+        public DomainHeld {
+            exampleAliases = List.copyOf(exampleAliases);
+        }
+
+    }
+
     record AnonymousLinkBusy(AlertedLink link, long clicks, String topCountry) implements AdminAlertEvent {}
 
     record AnonymousTrafficShare(long anonymousClicks, long totalClicks) implements AdminAlertEvent {}

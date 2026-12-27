@@ -24,6 +24,7 @@ import cc.hrva.urlshortener.service.alert.AdminAlertEvent.OwnHostBlocked;
 import cc.hrva.urlshortener.service.alert.AdminAlertEvent.LinkBlocked;
 import cc.hrva.urlshortener.service.alert.AdminAlertEvent.ReviewOpened;
 import cc.hrva.urlshortener.service.alert.AdminAlertEvent.SettingChanged;
+import cc.hrva.urlshortener.service.alert.AdminAlertEvent.DomainHeld;
 import cc.hrva.urlshortener.service.alert.AdminAlertEvent.ShapeHeld;
 import cc.hrva.urlshortener.service.alert.AdminAlertEvent.UserSignedUp;
 import cc.hrva.urlshortener.service.alert.AdminAlertEvent.VisitorReported;
@@ -74,7 +75,7 @@ public class DiscordAlertFormatter {
 
     public DiscordMessage message(final List<AdminAlertEvent> alerts, final int dropped) {
         final var lines = alerts.stream().limit(MAX_LINES).map(this::line).toList();
-        final var onlyCampaigns = dropped == 0 && alerts.stream().allMatch(ShapeHeld.class::isInstance);
+        final var onlyCampaigns = dropped == 0 && alerts.stream().allMatch(alert -> alert instanceof ShapeHeld || alert instanceof DomainHeld);
         final var overflowPage = frontendPage(onlyCampaigns ? CAMPAIGNS_PAGE : REVIEW_PAGE);
         return DiscordMessage.withoutMentionsOrEmbeds(everyLineThatFits(lines, alerts.size() - lines.size() + dropped,
                 more -> "and %d more, see <%s>".formatted(more, overflowPage)));
@@ -149,6 +150,7 @@ public class DiscordAlertFormatter {
             case BlocklistSourceRecovered recovered -> "%s loads again".formatted(plain(recovered.sourceName()));
             case BurstDetected burst -> burstLine(burst);
             case ShapeHeld held -> shapeHeldLine(held);
+            case DomainHeld held -> domainHeldLine(held);
             case AnonymousLinkBusy busy -> "Busy link without an account: %s, %d clicks today%s. %s".formatted(
                     link(busy.link()), busy.clicks(), countryName(busy.topCountry()).map(name -> ", most from " + name).orElse(""),
                     linked(frontendPage(LINKS_PAGE) + "?search=" + URLEncoder.encode(busy.link().shortUrl(), StandardCharsets.UTF_8)));
@@ -245,11 +247,29 @@ public class DiscordAlertFormatter {
                 linked(frontendPage(LINKS_PAGE) + "?search=" + URLEncoder.encode(readable, StandardCharsets.UTF_8)));
     }
 
+    private String domainHeldLine(final DomainHeld held) {
+        final var domain = DiscordText.hostname(held.domain());
+        final var search = "?search=" + URLEncoder.encode(held.domain(), StandardCharsets.UTF_8);
+        final var campaigns = linked(frontendPage(CAMPAIGNS_PAGE) + search);
+        final var links = linked(frontendPage(LINKS_PAGE) + search);
+        final var counted = "%s without an account to the new domain %s in the last %s. %s".formatted(count(held.links(), "link"), domain,
+                window(held.window()), examples(held.exampleAliases()));
+        if (!held.holding()) {
+            return "Links to a new domain: %sNothing was held. Review them: %s Campaign: %s".formatted(counted, links, campaigns);
+        }
+        final var why = held.afterBlock() ? "an admin blocked a link without an account to the new domain %s. ".formatted(domain) : counted;
+        return "Campaign held: %sNew links to it are held for %s after the last one. Review: %s, links: %s".formatted(why,
+                count(held.holdDays(), "day"), campaigns, links);
+    }
+
+    private String examples(final List<String> aliases) {
+        final var examples = aliases.stream().limit(MAX_SAME_SHAPE_EXAMPLES).map(alias -> shortLinks.display(null, plain(alias))).toList();
+        return examples.isEmpty() ? "" : "Examples: " + String.join(", ", examples) + ". ";
+    }
+
     private String shapeHeldLine(final ShapeHeld held) {
-        final var examples = held.exampleAliases().stream().limit(MAX_SAME_SHAPE_EXAMPLES)
-                .map(alias -> shortLinks.display(null, plain(alias))).toList();
         final var shared = "%d links without an account on %d domains share the URL shape %s in the last %s. %s".formatted(held.links(), held.domains(),
-                plain(held.shape()), window(held.window()), examples.isEmpty() ? "" : "Examples: " + String.join(", ", examples) + ". ");
+                plain(held.shape()), window(held.window()), examples(held.exampleAliases()));
         final var rootPath = ROOT_PATH.equals(held.path());
         final var pathSearch = "?search=" + URLEncoder.encode(held.path(), StandardCharsets.UTF_8);
         final var campaigns = linked(frontendPage(CAMPAIGNS_PAGE) + (rootPath ? "" : pathSearch));

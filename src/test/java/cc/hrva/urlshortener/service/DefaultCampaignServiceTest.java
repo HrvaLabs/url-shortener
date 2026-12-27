@@ -27,12 +27,14 @@ import cc.hrva.urlshortener.repository.ReportedDomainRepository;
 import cc.hrva.urlshortener.repository.UrlRepository;
 import cc.hrva.urlshortener.service.analytics.AnalyticsDays;
 import cc.hrva.urlshortener.service.alert.AdminAlertEvent;
+import cc.hrva.urlshortener.service.alert.AdminAlertEvent.DomainHeld;
 import cc.hrva.urlshortener.service.alert.AdminAlertEvent.ShapeHeld;
 import cc.hrva.urlshortener.service.burst.RedisBurstCounter;
 import cc.hrva.urlshortener.service.campaign.UrlShape;
 import cc.hrva.urlshortener.service.campaign.UrlShapes;
 import cc.hrva.urlshortener.service.impl.DefaultCampaignService;
 import cc.hrva.urlshortener.service.impl.DefaultSettingsService;
+import cc.hrva.urlshortener.service.moderation.LinkBlockedByAdmin;
 import cc.hrva.urlshortener.service.settings.SettingKey;
 import cc.hrva.urlshortener.service.settings.SettingsServiceFixtures;
 import java.time.Clock;
@@ -74,6 +76,8 @@ import org.springframework.data.redis.RedisConnectionFailureException;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.event.TransactionPhase;
+import org.springframework.transaction.event.TransactionalEventListener;
 import org.springframework.transaction.support.TransactionOperations;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -104,6 +108,7 @@ class DefaultCampaignServiceTest {
     private static final UrlShape URL_SHAPE = UrlShapes.of("https://a.com/wqamhcsom?r=1&t=2").orElseThrow();
     private static final String SHAPE_KEY = URL_SHAPE.key();
     private static final String COUNTED_KEY = "campaign:shape:" + SHAPE_KEY;
+    private static final UrlShape DOMAIN_SHAPE = UrlShape.ofDomain("payreceive.shop");
     private static final String ADMIN = "karlo@hrva.cc";
 
     @Mock
@@ -133,6 +138,9 @@ class DefaultCampaignServiceTest {
     @Mock
     private AuditLogService auditLogService;
 
+    @Mock
+    private DomainAgeService domainAgeService;
+
     private final AppProperties appProperties = new AppProperties();
     private final DefaultSettingsService settingsService = SettingsServiceFixtures.defaults(appProperties);
     private final List<String> window = new ArrayList<>();
@@ -146,7 +154,7 @@ class DefaultCampaignServiceTest {
     void setUp() {
         campaignService = new DefaultCampaignService(redisBurstCounter, urlRepository, campaignRepository, campaignLinkRepository, moderationService,
                 eventPublisher, TransactionOperations.withoutTransaction(), Clock.fixed(NOW, ZoneOffset.UTC), settingsService, linkStatsRepository,
-                reportedDomainRepository, auditLogService, new AnalyticsDays(Clock.fixed(NOW, ZoneOffset.UTC), appProperties));
+                reportedDomainRepository, auditLogService, new AnalyticsDays(Clock.fixed(NOW, ZoneOffset.UTC), appProperties), domainAgeService);
         storing();
     }
 
@@ -208,6 +216,204 @@ class DefaultCampaignServiceTest {
         assertThat(ids.getValue()).containsExactlyInAnyOrder(44L, 43L, 42L);
         verify(eventPublisher).publishEvent(new ShapeHeld(onlyRow().getId(), SHAPE, PATH, 5, 5, DAY, List.of("eee", "ddd", "ccc"), true, 7));
         assertThat(holds).containsExactly(40L, 41L, 42L, 43L, 44L);
+    }
+
+    @Test
+    void theThirdLinkToANewDomainHoldsAllThree(final CapturedOutput output) {
+        young("payreceive.shop", "www.payreceive.shop");
+        countingEveryKey();
+        aliases(link(41L, "aaa"), link(42L, "bbb"), link(43L, "ccc"));
+
+        campaignService.recordAnonymousLink(41L, "https://payreceive.shop/i-YmdSmJmBCOvR/", Outcome.FLAG);
+        campaignService.recordAnonymousLink(42L, "https://www.payreceive.shop/", Outcome.FLAG);
+        verifyNoInteractions(eventPublisher, moderationService);
+        campaignService.recordAnonymousLink(43L, "https://payreceive.shop/index.php?id=3", Outcome.FLAG);
+
+        final var campaign = rows.get(DOMAIN_SHAPE.key());
+        assertThat(rows).hasSize(1);
+        assertThat(campaign).extracting(Campaign::getStatus, Campaign::getPath, Campaign::getQueryNames, Campaign::getActiveUntil)
+                .containsExactly(CampaignStatus.HOLDING, "payreceive.shop", List.of(), HELD_UNTIL);
+        assertThat(holds).containsExactly(41L, 42L, 43L);
+        assertThat(campaignLinks.values()).extracting(CampaignLink::getDomain).containsOnly("payreceive.shop");
+        verify(eventPublisher, times(1)).publishEvent(any(AdminAlertEvent.class));
+        verify(eventPublisher).publishEvent(new DomainHeld(campaign.getId(), "payreceive.shop", 3, false, DAY, List.of("ccc", "bbb", "aaa"), true, 7));
+        assertThat(campaignService.holdingCampaignId(DOMAIN_SHAPE)).contains(campaign.getId());
+        assertThat(output).contains("Campaign alert");
+    }
+
+    @Test
+    void aFourthLinkToAHeldDomainIsHeldWithoutASecondAlert() {
+        young("payreceive.shop");
+        countingEveryKey();
+        aliases();
+
+        for (var urlId = 41L; urlId <= 44L; urlId++) {
+            campaignService.recordAnonymousLink(urlId, "https://payreceive.shop/" + urlId, Outcome.FLAG);
+        }
+
+        assertThat(holds).containsExactly(41L, 42L, 43L, 44L);
+        verify(eventPublisher, times(1)).publishEvent(any(AdminAlertEvent.class));
+    }
+
+    @Test
+    void threeLinksToAnOldDomainAreNoCampaign() {
+        countingEveryKey();
+
+        for (var urlId = 41L; urlId <= 43L; urlId++) {
+            campaignService.recordAnonymousLink(urlId, "https://www.jutarnji.hr/vijesti/" + urlId, Outcome.CLEAN);
+        }
+
+        assertThat(rows).isEmpty();
+        verifyNoInteractions(eventPublisher, moderationService);
+    }
+
+    @Test
+    void theNewDomainRuleNeedsAsManyLinksAsTheSettingSays() {
+        SettingsServiceFixtures.change(settingsService, SettingKey.CAMPAIGN_LINKS, 4);
+        young("payreceive.shop");
+        countingEveryKey();
+        aliases();
+
+        for (var urlId = 41L; urlId <= 43L; urlId++) {
+            campaignService.recordAnonymousLink(urlId, "https://payreceive.shop/" + urlId, Outcome.FLAG);
+        }
+        assertThat(rows).isEmpty();
+        campaignService.recordAnonymousLink(44L, "https://payreceive.shop/44", Outcome.FLAG);
+
+        assertThat(holds).containsExactly(41L, 42L, 43L, 44L);
+    }
+
+    @Test
+    void holdOffOnlyAlertsAboutANewDomain() {
+        SettingsServiceFixtures.turnOff(settingsService, SettingKey.CAMPAIGN_HOLD);
+        young("payreceive.shop");
+        countingEveryKey();
+        aliases();
+
+        for (var urlId = 41L; urlId <= 43L; urlId++) {
+            campaignService.recordAnonymousLink(urlId, "https://payreceive.shop/" + urlId, Outcome.FLAG);
+        }
+
+        final var campaign = rows.get(DOMAIN_SHAPE.key());
+        assertThat(campaign.getStatus()).isEqualTo(CampaignStatus.ALERT_ONLY);
+        verifyNoInteractions(moderationService);
+        verify(eventPublisher).publishEvent(new DomainHeld(campaign.getId(), "payreceive.shop", 3, false, DAY, List.of(), false, 7));
+        assertThat(campaignService.holdingCampaignId(DOMAIN_SHAPE)).isEmpty();
+    }
+
+    @Test
+    void anAllowedNewDomainIsNeverHeldOrAlerted() {
+        rows.put(DOMAIN_SHAPE.key(), domainRow(CampaignStatus.ALLOWED, HELD_UNTIL));
+        young("payreceive.shop");
+        countingEveryKey();
+
+        for (var urlId = 41L; urlId <= 43L; urlId++) {
+            campaignService.recordAnonymousLink(urlId, "https://payreceive.shop/" + urlId, Outcome.FLAG);
+        }
+
+        verifyNoInteractions(eventPublisher, moderationService);
+        assertThat(campaignService.holdingCampaignId(DOMAIN_SHAPE)).isEmpty();
+    }
+
+    @Test
+    void aFailingAgeLookupStillLeavesTheSameShapeRule(final CapturedOutput output) {
+        when(domainAgeService.isYoung(anyString())).thenThrow(new RedisConnectionFailureException("redis.internal"));
+        counting();
+        aliases();
+
+        crossWithThreeLinks();
+
+        assertThat(holds).containsExactly(41L, 42L, 43L);
+        assertThat(output).contains("Campaign check skipped").doesNotContain("redis.internal");
+    }
+
+    @Test
+    void anAdminBlockHoldsTheNextLinksToANewDomain() {
+        young("rover.usercontinue.help");
+
+        campaignService.linkBlockedByAdmin(new LinkBlockedByAdmin(906L, "https://rover.usercontinue.help/uJWcXPLSnB"));
+
+        final var shape = UrlShape.ofDomain("usercontinue.help");
+        final var campaign = rows.get(shape.key());
+        assertThat(campaign).extracting(Campaign::getStatus, Campaign::getActiveUntil).containsExactly(CampaignStatus.HOLDING, HELD_UNTIL);
+        assertThat(campaignLinks.keySet()).containsExactly(new CampaignLinkId(campaign.getId(), 906L));
+        assertThat(campaignService.holdingCampaignId(shape)).contains(campaign.getId());
+        verify(eventPublisher).publishEvent(new DomainHeld(campaign.getId(), "usercontinue.help", 1, true, DAY, List.of(), true, 7));
+        verifyNoInteractions(redisBurstCounter);
+    }
+
+    @Test
+    void anAdminBlockOnAnOldDomainHoldsNothing() {
+        campaignService.linkBlockedByAdmin(new LinkBlockedByAdmin(906L, "https://www.jutarnji.hr/vijesti"));
+
+        assertThat(rows).isEmpty();
+        verifyNoInteractions(eventPublisher, moderationService);
+    }
+
+    @Test
+    void anotherAdminBlockOnAHeldDomainExtendsTheHoldWithoutASecondAlert() {
+        final var campaign = domainRow(CampaignStatus.HOLDING, NOW_LOCAL.plusDays(2));
+        rows.put(DOMAIN_SHAPE.key(), campaign);
+        young("payreceive.shop");
+
+        campaignService.linkBlockedByAdmin(new LinkBlockedByAdmin(906L, "https://payreceive.shop/a"));
+
+        assertThat(campaign.getActiveUntil()).isEqualTo(HELD_UNTIL);
+        verifyNoInteractions(eventPublisher);
+    }
+
+    @Test
+    void anAdminBlockAfterTheHoldEndedStartsItAgain() {
+        final var campaign = domainRow(CampaignStatus.HOLDING, NOW_LOCAL.minusSeconds(1));
+        rows.put(DOMAIN_SHAPE.key(), campaign);
+        young("payreceive.shop");
+
+        campaignService.linkBlockedByAdmin(new LinkBlockedByAdmin(906L, "https://payreceive.shop/a"));
+
+        assertThat(campaign.isHoldingAt(NOW_LOCAL)).isTrue();
+        verify(eventPublisher).publishEvent(new DomainHeld(campaign.getId(), "payreceive.shop", 1, true, DAY, List.of(), true, 7));
+    }
+
+    @Test
+    void anAdminBlockLeavesAnAllowedDomainAllowed() {
+        final var campaign = domainRow(CampaignStatus.ALLOWED, NOW_LOCAL.minusDays(1));
+        rows.put(DOMAIN_SHAPE.key(), campaign);
+        young("payreceive.shop");
+
+        campaignService.linkBlockedByAdmin(new LinkBlockedByAdmin(906L, "https://payreceive.shop/a"));
+
+        assertThat(campaign.getStatus()).isEqualTo(CampaignStatus.ALLOWED);
+        verifyNoInteractions(eventPublisher, moderationService);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = SettingKey.class, names = {"SAME_SHAPE_ALERT", "CAMPAIGN_HOLD"})
+    void anAdminBlockHoldsNothingWhileEitherSwitchIsOff(final SettingKey key) {
+        SettingsServiceFixtures.turnOff(settingsService, key);
+
+        campaignService.linkBlockedByAdmin(new LinkBlockedByAdmin(906L, "https://payreceive.shop/a"));
+
+        assertThat(rows).isEmpty();
+        verifyNoInteractions(domainAgeService, eventPublisher);
+    }
+
+    @Test
+    void anAdminBlockWhileTheDatabaseIsDownIsSkippedWithOneWarnLine(final CapturedOutput output) {
+        young("payreceive.shop");
+        when(campaignRepository.findByShapeKey(anyString())).thenThrow(new DataAccessResourceFailureException("db.internal"));
+
+        assertThatCode(() -> campaignService.linkBlockedByAdmin(new LinkBlockedByAdmin(906L, "https://payreceive.shop/a"))).doesNotThrowAnyException();
+
+        assertThat(output).containsOnlyOnce("Campaign check skipped").doesNotContain("db.internal");
+    }
+
+    @Test
+    void theAdminBlockIsHeardAfterItsCommitOnTheDefaultTaskExecutor() throws NoSuchMethodException {
+        final var method = DefaultCampaignService.class.getMethod("linkBlockedByAdmin", LinkBlockedByAdmin.class);
+
+        assertThat(method.getAnnotation(Async.class).value()).isEmpty();
+        assertThat(method.getAnnotation(TransactionalEventListener.class).fallbackExecution()).isTrue();
+        assertThat(method.getAnnotation(TransactionalEventListener.class).phase()).isEqualTo(TransactionPhase.AFTER_COMMIT);
     }
 
     @Test
@@ -980,6 +1186,19 @@ class DefaultCampaignServiceTest {
     }
 
     @Test
+    void allowKeepsTheLinksAnotherCampaignStillHolds() {
+        rows.put(SHAPE_KEY, row(CampaignStatus.HOLDING, HELD_UNTIL));
+        when(campaignRepository.findById(4L)).thenAnswer(invocation -> byId(4L));
+        allowing();
+        when(campaignLinkRepository.findByIdCampaignId(4L))
+                .thenReturn(List.of(campaignLink(4L, 41L, "a.com"), campaignLink(4L, 42L, "b.com"), campaignLink(4L, 43L, "c.com")));
+        when(campaignLinkRepository.findUrlIdsHeldByAnotherCampaign(List.of(41L, 42L, 43L), 4L)).thenReturn(List.of(42L));
+        when(moderationService.restoreCampaignHolds(List.of(41L, 43L))).thenReturn(2);
+
+        assertThat(campaignService.allow(4L, ADMIN)).isEqualTo(2);
+    }
+
+    @Test
     void allowAgainRestoresNothing() {
         final var campaign = row(CampaignStatus.ALLOWED, HELD_UNTIL);
         campaign.setAllowedBy("first@hrva.cc");
@@ -1070,6 +1289,21 @@ class DefaultCampaignServiceTest {
         });
     }
 
+    private void countingEveryKey() {
+        final var windows = new LinkedHashMap<String, List<String>>();
+        lenient().when(redisBurstCounter.recordUnderKey(anyString(), anyString(), eq(NOW), eq(DAY))).thenAnswer(invocation -> {
+            final var members = windows.computeIfAbsent(invocation.getArgument(0), key -> new ArrayList<>());
+            members.add(invocation.getArgument(1));
+            return List.copyOf(members);
+        });
+    }
+
+    private void young(final String... hosts) {
+        for (final var host : hosts) {
+            when(domainAgeService.isYoung(host)).thenReturn(true);
+        }
+    }
+
     private void aliases(final Url... links) {
         lenient().when(urlRepository.findAllById(any())).thenReturn(List.of(links));
     }
@@ -1148,6 +1382,14 @@ class DefaultCampaignServiceTest {
                 .activeUntil(activeUntil)
                 .alertedAt(NOW_LOCAL.minusDays(10))
                 .build();
+    }
+
+    private static Campaign domainRow(final CampaignStatus status, final LocalDateTime activeUntil) {
+        final var campaign = row(status, activeUntil);
+        campaign.setShapeKey(DOMAIN_SHAPE.key());
+        campaign.setPath("payreceive.shop");
+        campaign.setQueryNames(List.of());
+        return campaign;
     }
 
     private static Url link(final long id, final String alias) {

@@ -27,13 +27,16 @@ import cc.hrva.urlshortener.repository.specification.LikePatterns;
 import cc.hrva.urlshortener.repository.specification.UrlSpecification;
 import cc.hrva.urlshortener.service.AuditLogService;
 import cc.hrva.urlshortener.service.CampaignService;
+import cc.hrva.urlshortener.service.DomainAgeService;
 import cc.hrva.urlshortener.service.ModerationService;
 import cc.hrva.urlshortener.service.SettingsService;
+import cc.hrva.urlshortener.service.alert.AdminAlertEvent.DomainHeld;
 import cc.hrva.urlshortener.service.alert.AdminAlertEvent.ShapeHeld;
 import cc.hrva.urlshortener.service.analytics.AnalyticsDays;
 import cc.hrva.urlshortener.service.burst.RedisBurstCounter;
 import cc.hrva.urlshortener.service.campaign.UrlShape;
 import cc.hrva.urlshortener.service.campaign.UrlShapes;
+import cc.hrva.urlshortener.service.moderation.LinkBlockedByAdmin;
 import cc.hrva.urlshortener.service.settings.SettingKey;
 import cc.hrva.urlshortener.util.DomainNames;
 import cc.hrva.urlshortener.util.SortWhitelist;
@@ -50,6 +53,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
@@ -65,6 +70,7 @@ import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.event.TransactionalEventListener;
 import org.springframework.transaction.support.TransactionOperations;
 
 @Slf4j
@@ -102,6 +108,7 @@ public class DefaultCampaignService implements CampaignService {
     private final ReportedDomainRepository reportedDomainRepository;
     private final AuditLogService auditLogService;
     private final AnalyticsDays analyticsDays;
+    private final DomainAgeService domainAgeService;
 
     @Override
     public Optional<Long> holdingCampaignId(final UrlShape shape) {
@@ -134,15 +141,25 @@ public class DefaultCampaignService implements CampaignService {
             return;
         }
         final var host = DomainNames.hostOf(longUrl).filter(candidate -> !DomainNames.isIpLiteral(candidate));
-        final var shape = UrlShapes.of(longUrl);
-        if (host.isEmpty() || shape.isEmpty()) {
+        if (host.isEmpty()) {
             return;
         }
-        try {
-            record(urlId, shape.get(), DomainNames.registrableDomain(host.get()));
-        } catch (final RuntimeException exception) {
-            log.warn("Campaign check skipped shape={} exception={}", shape.get().key(), exception.getClass().getName());
+        final var domain = DomainNames.registrableDomain(host.get());
+        UrlShapes.of(longUrl).ifPresent(shape -> skippedWhenFailing(shape, () -> record(urlId, shape, domain)));
+        whenNew(host.get(), domain, shape -> record(urlId, shape, domain));
+    }
+
+    @Async
+    @Override
+    @TransactionalEventListener(fallbackExecution = true)
+    public void linkBlockedByAdmin(final LinkBlockedByAdmin event) {
+        if (!holdsNewLinks()) {
+            return;
         }
+        DomainNames.hostOf(event.longUrl()).filter(host -> !DomainNames.isIpLiteral(host)).ifPresent(host -> {
+            final var domain = DomainNames.registrableDomain(host);
+            whenNew(host, domain, shape -> holdAfterBlock(event.urlId(), shape, domain));
+        });
     }
 
     @Override
@@ -191,7 +208,8 @@ public class DefaultCampaignService implements CampaignService {
         }
         var restored = 0;
         for (final var chunk : Lists.partition(linkIdsOf(id), IDS_PER_QUERY)) {
-            restored += moderationService.restoreCampaignHolds(chunk);
+            final var heldElsewhere = Set.copyOf(campaignLinkRepository.findUrlIdsHeldByAnotherCampaign(chunk, id));
+            restored += moderationService.restoreCampaignHolds(chunk.stream().filter(urlId -> !heldElsewhere.contains(urlId)).toList());
         }
         auditLogService.log(performedBy, AuditAction.ALLOW_CAMPAIGN_SHAPE, TARGET_CAMPAIGN, String.valueOf(id),
                 "shape: " + campaign.shape().display() + ", links: " + restored);
@@ -284,25 +302,61 @@ public class DefaultCampaignService implements CampaignService {
         return dates.stream().filter(Objects::nonNull).min(Comparator.naturalOrder());
     }
 
+    private void whenNew(final String host, final String domain, final Consumer<UrlShape> check) {
+        final var shape = UrlShape.ofDomain(domain);
+        skippedWhenFailing(shape, () -> {
+            if (domainAgeService.isYoung(host)) {
+                check.accept(shape);
+            }
+        });
+    }
+
+    private static void skippedWhenFailing(final UrlShape shape, final Runnable check) {
+        try {
+            check.run();
+        } catch (final RuntimeException exception) {
+            log.warn("Campaign check skipped shape={} exception={}", shape.key(), exception.getClass().getName());
+        }
+    }
+
+    private void holdAfterBlock(final long urlId, final UrlShape shape, final String domain) {
+        final var now = now();
+        final var existing = campaignRepository.findByShapeKey(shape.key());
+        if (takesMatches(existing, now)) {
+            addMatch(existing.get(), shape, urlId, domain, now);
+            return;
+        }
+        cross(existing, new Crossing(shape, Map.of(urlId, domain), 1, window(), now, CampaignStatus.HOLDING, holdEnd(now), true), urlId, domain);
+    }
+
+    private static boolean takesMatches(final Optional<Campaign> existing, final LocalDateTime now) {
+        return existing.filter(campaign -> campaign.isActiveAt(now) || campaign.getStatus() == CampaignStatus.ALLOWED).isPresent();
+    }
+
     private void record(final long urlId, final UrlShape shape, final String domain) {
-        final var window = Duration.ofHours(settingsService.number(SettingKey.CAMPAIGN_WINDOW_HOURS));
+        final var window = window();
         final var members = redisBurstCounter.recordUnderKey(SHAPE_KEY_PREFIX + shape.key(), urlId + MEMBER_SEPARATOR + domain, clock.instant(), window);
         final var now = now();
         final var existing = campaignRepository.findByShapeKey(shape.key());
-        if (existing.isPresent() && (existing.get().isActiveAt(now) || existing.get().getStatus() == CampaignStatus.ALLOWED)) {
+        if (takesMatches(existing, now)) {
             addMatch(existing.get(), shape, urlId, domain, now);
             return;
         }
         final var links = linksOf(members);
         final var domains = domainsOf(members);
-        if (links.size() < settingsService.number(SettingKey.CAMPAIGN_LINKS) || domains < settingsService.number(SettingKey.CAMPAIGN_DOMAINS)) {
+        final var domainsNeeded = shape.isDomain() ? 1 : settingsService.number(SettingKey.CAMPAIGN_DOMAINS);
+        if (links.size() < settingsService.number(SettingKey.CAMPAIGN_LINKS) || domains < domainsNeeded) {
             return;
         }
         final var status = holdsNewLinks() && shape.holdable() ? CampaignStatus.HOLDING : CampaignStatus.ALERT_ONLY;
-        final var crossing = new Crossing(shape, links, domains, window, now, status, holdEnd(now));
+        cross(existing, new Crossing(shape, links, domains, window, now, status, holdEnd(now), false), urlId, domain);
+    }
+
+    private void cross(final Optional<Campaign> existing, final Crossing crossing, final long urlId, final String domain) {
         final var opened = existing.isPresent() ? reopen(existing.get(), crossing) : open(crossing);
         if (opened.isEmpty()) {
-            campaignRepository.findByShapeKey(shape.key()).ifPresent(campaign -> addMatch(campaign, shape, urlId, domain, now));
+            campaignRepository.findByShapeKey(crossing.shape().key())
+                    .ifPresent(campaign -> addMatch(campaign, crossing.shape(), urlId, domain, crossing.now()));
             return;
         }
         holdAndAlert(opened.get(), crossing);
@@ -370,8 +424,12 @@ public class DefaultCampaignService implements CampaignService {
             }
         });
         final var shape = crossing.shape();
-        eventPublisher.publishEvent(new ShapeHeld(campaign.getId(), shape.display(), shape.path(), crossing.links().size(), crossing.domains(),
-                crossing.window(), examplesOf(shape, List.copyOf(crossing.links().keySet())), holding, holdDays()));
+        final var examples = examplesOf(shape, List.copyOf(crossing.links().keySet()));
+        eventPublisher.publishEvent(shape.isDomain()
+                ? new DomainHeld(campaign.getId(), shape.display(), crossing.links().size(), crossing.afterBlock(), crossing.window(), examples, holding,
+                        holdDays())
+                : new ShapeHeld(campaign.getId(), shape.display(), shape.path(), crossing.links().size(), crossing.domains(), crossing.window(),
+                        examples, holding, holdDays()));
         log.info("Campaign alert shape={} display={} campaignId={} status={} links={} domains={}", shape.key(), shape.display(), campaign.getId(),
                 crossing.status(), crossing.links().size(), crossing.domains());
     }
@@ -417,6 +475,10 @@ public class DefaultCampaignService implements CampaignService {
         return settingsService.isOn(SettingKey.SAME_SHAPE_ALERT) && settingsService.isOn(SettingKey.CAMPAIGN_HOLD);
     }
 
+    private Duration window() {
+        return Duration.ofHours(settingsService.number(SettingKey.CAMPAIGN_WINDOW_HOURS));
+    }
+
     private int holdDays() {
         return settingsService.number(SettingKey.CAMPAIGN_HOLD_DAYS);
     }
@@ -458,6 +520,6 @@ public class DefaultCampaignService implements CampaignService {
     }
 
     private record Crossing(UrlShape shape, Map<Long, String> links, int domains, Duration window, LocalDateTime now, CampaignStatus status,
-                            LocalDateTime holdEnd) {}
+                            LocalDateTime holdEnd, boolean afterBlock) {}
 
 }

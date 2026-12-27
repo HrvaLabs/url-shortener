@@ -29,6 +29,7 @@ import cc.hrva.urlshortener.service.alert.AdminAlertEvent.LinkBlocked;
 import cc.hrva.urlshortener.service.alert.AdminAlertEvent.ReviewOpened;
 import cc.hrva.urlshortener.service.alert.AdminAlertEvent.DomainsSuspended;
 import cc.hrva.urlshortener.service.alert.AdminAlertEvent.OwnHostBlocked;
+import cc.hrva.urlshortener.service.alert.AdminAlertEvent.DomainHeld;
 import cc.hrva.urlshortener.service.alert.AdminAlertEvent.ShapeHeld;
 import cc.hrva.urlshortener.service.alert.AdminAlertEvent.SettingChanged;
 import cc.hrva.urlshortener.service.alert.AdminAlertEvent.UserSignedUp;
@@ -607,6 +608,46 @@ class DiscordAlertFormatterTest {
         assertThat(content).isEqualTo("Campaign held: 3 links without an account on 3 domains share the URL shape /wqamhcsom?r&t in the last 24 hours. "
                 + "Examples: hrva.cc/ccc, hrva.cc/bbb, hrva.cc/aaa. New links with this shape are held for 7 days after the last one. "
                 + "Review: <https://app.hrva.cc/admin/campaigns?search=%2Fwqamhcsom>, links: <https://app.hrva.cc/admin/urls?search=%2Fwqamhcsom>");
+    }
+
+    @Test
+    void domainHeldLine() {
+        final var content = formatter.message(List.of(new DomainHeld(4L, "payreceive.shop", 3, false, Duration.ofHours(24),
+                List.of("ccc", "bbb", "aaa"), true, 7)), 0).content();
+
+        assertThat(content).isEqualTo("Campaign held: 3 links without an account to the new domain " + DiscordText.hostname("payreceive.shop")
+                + " in the last 24 hours. Examples: hrva.cc/ccc, hrva.cc/bbb, hrva.cc/aaa. New links to it are held for 7 days after the last one. "
+                + "Review: <https://app.hrva.cc/admin/campaigns?search=payreceive.shop>, links: <https://app.hrva.cc/admin/urls?search=payreceive.shop>");
+    }
+
+    @Test
+    void domainHeldAfterAnAdminBlockLine() {
+        final var content = formatter.message(List.of(new DomainHeld(4L, "usercontinue.help", 1, true, Duration.ofHours(24), List.of(), true, 1)), 0)
+                .content();
+
+        assertThat(content).isEqualTo("Campaign held: an admin blocked a link without an account to the new domain "
+                + DiscordText.hostname("usercontinue.help") + ". New links to it are held for 1 day after the last one. "
+                + "Review: <https://app.hrva.cc/admin/campaigns?search=usercontinue.help>, "
+                + "links: <https://app.hrva.cc/admin/urls?search=usercontinue.help>");
+    }
+
+    @Test
+    void domainHeldAlertOnlyLine() {
+        final var content = formatter.message(List.of(new DomainHeld(4L, "payreceive.shop", 3, false, Duration.ofHours(24), List.of("ccc"), false, 7)),
+                0).content();
+
+        assertThat(content).isEqualTo("Links to a new domain: 3 links without an account to the new domain " + DiscordText.hostname("payreceive.shop")
+                + " in the last 24 hours. Examples: hrva.cc/ccc. Nothing was held. "
+                + "Review them: <https://app.hrva.cc/admin/urls?search=payreceive.shop> "
+                + "Campaign: <https://app.hrva.cc/admin/campaigns?search=payreceive.shop>");
+    }
+
+    @Test
+    void domainCampaignLinesPointTheOverflowAtTheCampaignsToo() {
+        final var alerts = IntStream.range(0, 12).<AdminAlertEvent>mapToObj(index -> new DomainHeld(index, "d" + index + ".shop", 3, false,
+                Duration.ofHours(24), List.of(), true, 7)).toList();
+
+        assertThat(formatter.message(alerts, 0).content().lines().toList().getLast()).endsWith("see <https://app.hrva.cc/admin/campaigns>");
     }
 
     @Test

@@ -46,6 +46,7 @@ import cc.hrva.urlshortener.service.blocklist.BlocklistConfigurationChangedEvent
 import cc.hrva.urlshortener.service.domain.CustomDomainModeration;
 import cc.hrva.urlshortener.service.domain.UrlCache;
 import cc.hrva.urlshortener.service.domain.UrlCacheKeys;
+import cc.hrva.urlshortener.service.moderation.LinkBlockedByAdmin;
 import cc.hrva.urlshortener.service.moderation.ReviewWarningPage;
 import cc.hrva.urlshortener.util.BlockDetails;
 import cc.hrva.urlshortener.util.DomainNames;
@@ -159,6 +160,7 @@ public class DefaultModerationService implements ModerationService {
         final var url = findUrl(urlId);
         final var blocked = (reason == BlockReason.ADMIN ? convertHeldToBlock(urlId, reason, detail, performedBy) : Optional.<Url>empty())
                 .or(() -> blockAndTellOwner(urlId, reason, detail, performedBy, candidate -> true, this::notifyOwner));
+        blocked.ifPresent(link -> announceWhenByAdmin(link, performedBy));
         auditLogService.log(performedBy, AuditAction.BLOCK_LINK, TARGET_URL, String.valueOf(urlId),
                 details(via, blocked.isPresent() ? 1 : 0, field(REASON, reason), field("detail", detail)));
         return UrlResponse.from(blocked.orElse(url));
@@ -485,9 +487,9 @@ public class DefaultModerationService implements ModerationService {
     private String blockLinkFromReview(final Url url, final Consumer<Url> tellOwner, final String performedBy, final String via) {
         final var converted = convertHold(url.getId(), BlockReason.ADMIN, null);
         converted.ifPresent(tellOwner);
-        final var blocked = converted.isPresent()
-                || blockAndTellOwner(url.getId(), BlockReason.ADMIN, null, performedBy, candidate -> true, tellOwner).isPresent();
-        return details(via, blocked ? 1 : 0, field(ACTION, ReviewAction.BLOCK_LINK));
+        final var blocked = converted.or(() -> blockAndTellOwner(url.getId(), BlockReason.ADMIN, null, performedBy, candidate -> true, tellOwner));
+        blocked.ifPresent(link -> announceWhenByAdmin(link, performedBy));
+        return details(via, blocked.isPresent() ? 1 : 0, field(ACTION, ReviewAction.BLOCK_LINK));
     }
 
     private String blockDomainFromReview(final Url url, final String domain, final String performedBy, final String via) {
@@ -901,6 +903,12 @@ public class DefaultModerationService implements ModerationService {
 
     private void closeReview(final Url url, final BlockReason reason, final String performedBy) {
         ReviewResolution.ofBlock(reason).ifPresent(resolution -> reviewQueueService.resolveOpen(url, resolution, performedBy));
+    }
+
+    private void announceWhenByAdmin(final Url url, final String performedBy) {
+        if (url.getBlockReason() == BlockReason.ADMIN && !SYSTEM.equals(performedBy) && url.getOwner() == null) {
+            eventPublisher.publishEvent(new LinkBlockedByAdmin(url.getId(), url.getLongUrl()));
+        }
     }
 
     private void alertWhenAutomatic(final Url url, final String performedBy) {

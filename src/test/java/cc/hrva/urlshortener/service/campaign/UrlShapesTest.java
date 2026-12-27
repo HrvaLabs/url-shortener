@@ -37,6 +37,23 @@ class UrlShapesTest {
     }
 
     @Test
+    void aDomainIsAShapeOfItsOwnThatNoLinkCanShare() {
+        final var domain = UrlShape.ofDomain("payreceive.shop");
+
+        assertThat(domain.isDomain()).isTrue();
+        assertThat(domain.holdable()).isTrue();
+        assertThat(domain.display()).isEqualTo("payreceive.shop");
+        assertThat(domain.queryNames()).isEmpty();
+        assertThat(domain.key()).isNotEqualTo(UrlShapes.of("https://a.com/payreceive.shop").orElseThrow().key());
+    }
+
+    @Test
+    void aPathIsNotADomain() {
+        assertThat(UrlShapes.of("https://a.com/payreceive.shop").orElseThrow().isDomain()).isFalse();
+        assertThat(UrlShapes.of("https://a.com/?r=1&t=2").orElseThrow().isDomain()).isFalse();
+    }
+
+    @Test
     void caseAndTrailingSlashesFold() {
         final var shape = UrlShapes.of("https://a.com/WQAMHCSOM///?T=1&R=2").orElseThrow();
 

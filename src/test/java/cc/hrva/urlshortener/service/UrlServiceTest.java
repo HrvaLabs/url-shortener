@@ -49,8 +49,10 @@ import cc.hrva.urlshortener.dto.DomainRef;
 import cc.hrva.urlshortener.dto.LinkVerdict;
 import cc.hrva.urlshortener.dto.LinkVerdict.Outcome;
 import cc.hrva.urlshortener.dto.UrlResponse;
+import cc.hrva.urlshortener.service.campaign.UrlShape;
 import cc.hrva.urlshortener.service.campaign.UrlShapes;
 import cc.hrva.urlshortener.service.linksignal.AnonymousLinkSignals;
+import cc.hrva.urlshortener.service.linksignal.DomainAgeRetry;
 import cc.hrva.urlshortener.service.linksignal.RandomLookingLabels;
 import cc.hrva.urlshortener.dto.DestinationHealth;
 import cc.hrva.urlshortener.dto.UrlSearchDto;
@@ -97,6 +99,7 @@ import cc.hrva.urlshortener.service.inspection.LinkInspectionService;
 import cc.hrva.urlshortener.service.ratelimit.RateLimiter;
 import cc.hrva.urlshortener.service.ratelimit.RateLimiterUnavailableException;
 import cc.hrva.urlshortener.exception.ServiceBusyException;
+import cc.hrva.urlshortener.service.rdap.DomainAge;
 import cc.hrva.urlshortener.service.settings.SettingKey;
 import cc.hrva.urlshortener.service.settings.SettingsServiceFixtures;
 import cc.hrva.urlshortener.service.signin.NewAccounts;
@@ -179,6 +182,7 @@ class UrlServiceTest {
     private static final LocalDate REGISTERED_LONG_AGO = LocalDate.of(2010, 1, 1);
     private static final String RANDOM_LINK = "https://xdvqnxj.com/login";
     private static final String LIMITED_LINK = "https://example.com/limits";
+    private static final String SHOP_LINK = "https://payreceive.shop/i-YmdSmJmBCOvR/";
     private static final String REAL_LINK = "https://www.jutarnji.hr/vijesti";
     private static final String RANDOM_LOOKING_DOMAIN = "Random-looking domain";
 
@@ -299,6 +303,9 @@ class UrlServiceTest {
     @Mock
     private HostLists hostLists;
 
+    @Mock
+    private DomainAgeRetry domainAgeRetry;
+
     private AnonymousLinkSignals anonymousLinkSignals;
 
     private AliasRules aliasRules;
@@ -315,8 +322,8 @@ class UrlServiceTest {
         org.mockito.Mockito.lenient().when(urlValidator.checkIfDestinationNotBlocked(any())).thenReturn(LinkVerdict.clean());
         org.mockito.Mockito.lenient().when(urlValidator.destinationVerdict(any())).thenReturn(LinkVerdict.clean());
         org.mockito.Mockito.lenient().when(clickCheckService.mayRedirect(org.mockito.ArgumentMatchers.anyLong(), any())).thenReturn(true);
-        org.mockito.Mockito.lenient().when(domainAgeService.registeredOn(any())).thenReturn(Optional.of(REGISTERED_LONG_AGO));
-        anonymousLinkSignals = new AnonymousLinkSignals(RANDOM_LOOKING_LABELS, domainAgeService, settingsService, Clock.systemUTC());
+        org.mockito.Mockito.lenient().when(domainAgeService.age(any())).thenReturn(DomainAge.registered(REGISTERED_LONG_AGO));
+        anonymousLinkSignals = new AnonymousLinkSignals(RANDOM_LOOKING_LABELS, domainAgeService, suspiciousUrlService, settingsService, Clock.systemUTC());
         this.urlService = new DefaultUrlService(
                 userService,
                 urlValidator,
@@ -348,7 +355,7 @@ class UrlServiceTest {
                 campaignService,
                 settingsService,
                 withoutTransactions,
-                anonymousLinkSignals, LinkWarningTemplates.engine(), humanCheckService, signInFormCheckService,
+                anonymousLinkSignals, domainAgeRetry, LinkWarningTemplates.engine(), humanCheckService, signInFormCheckService,
                 destinationChangeService, linkInspectionService, newAccounts, moderationService, aliasRules);
     }
 
@@ -1574,7 +1581,7 @@ class UrlServiceTest {
     void aCreateWhoseCampaignWasAllowedMeanwhileStillGetsTheRandomDomainReviewAndTheWarningPage() {
         final var longUrl = "https://xdvqnxj.com/wqamhcsom/?r=plfN8D&t=1793210826";
         final var url = anonymousCreateOf(longUrl, LinkVerdict.clean());
-        when(domainAgeService.registeredOn("xdvqnxj.com")).thenReturn(Optional.empty());
+        when(domainAgeService.age("xdvqnxj.com")).thenReturn(DomainAge.unknown());
         when(campaignService.holdingCampaignId(any())).thenReturn(Optional.of(4L));
         when(campaignService.confirmHold(4L)).thenReturn(false);
 
@@ -1625,18 +1632,45 @@ class UrlServiceTest {
         urlService.saveUrlRouting(CreateUrlDto.builder().longUrl(CAMPAIGN_LINK).build(), CLIENT_IP, CreatedVia.WEB);
 
         verify(campaignService).holdingCampaignId(UrlShapes.of(CAMPAIGN_LINK).orElseThrow());
+        verify(campaignService).holdingCampaignId(UrlShape.ofDomain("omaehhm.com"));
         verify(campaignService, never()).addHeldLink(anyLong(), anyLong(), any());
         assertThat(url.getBlockReason()).isNull();
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"http://203.0.113.7/wqamhcsom?r=1&t=2", "https://a.com/index.php?id=1", "https://a.com/"})
-    void anIpHostOrAGenericShapeIsNeverLookedUp(final String longUrl) {
-        anonymousCreateOf(longUrl, LinkVerdict.clean());
+    @Test
+    void anIpHostIsNeverLookedUp() {
+        anonymousCreateOf("http://203.0.113.7/wqamhcsom?r=1&t=2", LinkVerdict.clean());
 
-        urlService.saveUrlRouting(CreateUrlDto.builder().longUrl(longUrl).build(), CLIENT_IP, CreatedVia.WEB);
+        createAnonymously("http://203.0.113.7/wqamhcsom?r=1&t=2");
 
         verify(campaignService, never()).holdingCampaignId(any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"https://www.a.com/index.php?id=1", "https://a.com/"})
+    void aGenericShapeIsLookedUpByItsDomainOnly(final String longUrl) {
+        anonymousCreateOf(longUrl, LinkVerdict.clean());
+
+        createAnonymously(longUrl);
+
+        verify(campaignService).holdingCampaignId(UrlShape.ofDomain("a.com"));
+        verify(campaignService, times(1)).holdingCampaignId(any());
+    }
+
+    @Test
+    void aNewAnonymousLinkToAHeldDomainIsSavedHeld() {
+        final var url = anonymousCreateOf(SHOP_LINK, new LinkVerdict(Outcome.FLAG, YOUNG_DOMAIN, null, null));
+        when(campaignService.holdingCampaignId(any())).thenReturn(Optional.empty());
+        when(campaignService.holdingCampaignId(UrlShape.ofDomain("payreceive.shop"))).thenReturn(Optional.of(9L));
+        when(campaignService.confirmHold(9L)).thenReturn(true);
+
+        final var created = createAnonymously(SHOP_LINK);
+
+        assertThat(url).extracting(Url::isActive, Url::getBlockReason, Url::getBlockDetail)
+                .containsExactly(false, BlockReason.CAMPAIGN, "payreceive.shop");
+        assertThat(created.active()).isTrue();
+        verify(campaignService).addHeldLink(9L, 1L, "payreceive.shop");
+        verifyNoInteractions(reviewQueueService, domainAgeRetry);
     }
 
     @Test
@@ -1687,7 +1721,7 @@ class UrlServiceTest {
     @Test
     void aRandomLookingAnonymousLinkGoesToReviewAndStaysLive() {
         final var url = anonymousCreateOf(RANDOM_LINK, new LinkVerdict(Outcome.FLAG, YOUNG_DOMAIN, null, null));
-        when(domainAgeService.registeredOn("xdvqnxj.com")).thenReturn(Optional.empty());
+        when(domainAgeService.age("xdvqnxj.com")).thenReturn(DomainAge.unknown());
 
         final var created = urlService.saveUrlRouting(CreateUrlDto.builder().longUrl(RANDOM_LINK).build(), CLIENT_IP, CreatedVia.WEB);
 
@@ -1702,7 +1736,7 @@ class UrlServiceTest {
     @Test
     void aCleanRandomLookingAnonymousLinkGoesToReviewWithThatReasonOnly() {
         final var url = anonymousCreateOf(RANDOM_LINK, LinkVerdict.clean());
-        when(domainAgeService.registeredOn("xdvqnxj.com")).thenReturn(Optional.of(LocalDate.now(java.time.ZoneOffset.UTC).minusDays(5)));
+        when(domainAgeService.age("xdvqnxj.com")).thenReturn(DomainAge.registered(LocalDate.now(java.time.ZoneOffset.UTC).minusDays(5)));
 
         urlService.saveUrlRouting(CreateUrlDto.builder().longUrl(RANDOM_LINK).build(), CLIENT_IP, CreatedVia.WEB);
 
@@ -1716,14 +1750,14 @@ class UrlServiceTest {
 
         urlService.saveUrlRouting(CreateUrlDto.builder().longUrl(RANDOM_LINK).build(), CLIENT_IP, CreatedVia.WEB);
 
-        verify(domainAgeService).registeredOn("xdvqnxj.com");
+        verify(domainAgeService).age("xdvqnxj.com");
         verifyNoInteractions(reviewQueueService);
     }
 
     @Test
     void reviewOffQueuesNothing() {
         anonymousCreateOf(RANDOM_LINK, LinkVerdict.clean());
-        when(domainAgeService.registeredOn("xdvqnxj.com")).thenReturn(Optional.empty());
+        when(domainAgeService.age("xdvqnxj.com")).thenReturn(DomainAge.unknown());
         SettingsServiceFixtures.turnOff(settingsService, SettingKey.RANDOM_DOMAIN_REVIEW);
 
         urlService.saveUrlRouting(CreateUrlDto.builder().longUrl(RANDOM_LINK).build(), CLIENT_IP, CreatedVia.WEB);
@@ -1734,7 +1768,7 @@ class UrlServiceTest {
     @Test
     void reviewOffStillQueuesTheVerdictsOwnReasons() {
         final var url = anonymousCreateOf(RANDOM_LINK, new LinkVerdict(Outcome.FLAG, YOUNG_DOMAIN, null, null));
-        when(domainAgeService.registeredOn("xdvqnxj.com")).thenReturn(Optional.empty());
+        when(domainAgeService.age("xdvqnxj.com")).thenReturn(DomainAge.unknown());
         SettingsServiceFixtures.turnOff(settingsService, SettingKey.RANDOM_DOMAIN_REVIEW);
 
         urlService.saveUrlRouting(CreateUrlDto.builder().longUrl(RANDOM_LINK).build(), CLIENT_IP, CreatedVia.WEB);
@@ -1908,7 +1942,7 @@ class UrlServiceTest {
     @Test
     void aFlaggedCreateNeverReusesALinkWithoutTheWarningPage() {
         final var url = anonymousCreateOf(RANDOM_LINK, LinkVerdict.clean());
-        when(domainAgeService.registeredOn("xdvqnxj.com")).thenReturn(Optional.empty());
+        when(domainAgeService.age("xdvqnxj.com")).thenReturn(DomainAge.unknown());
         when(urlRepository.findByLongUrlAndActiveTrueAndOwnerIsNull(RANDOM_LINK))
                 .thenReturn(List.of(Url.builder().id(12L).shortUrl("v0DB3").longUrl(RANDOM_LINK).active(true).visits(0L).build()));
 
@@ -1948,7 +1982,7 @@ class UrlServiceTest {
     @Test
     void aFlaggedIdenticalLinkReusesALinkInReviewToo() {
         reusingCreateOf(RANDOM_LINK);
-        when(domainAgeService.registeredOn("xdvqnxj.com")).thenReturn(Optional.empty());
+        when(domainAgeService.age("xdvqnxj.com")).thenReturn(DomainAge.unknown());
         when(urlRepository.findByLongUrlAndActiveTrueAndOwnerIsNull(RANDOM_LINK)).thenReturn(List.of(
                 Url.builder().id(12L).shortUrl("v0DB3").longUrl(RANDOM_LINK).active(true).visits(0L).warningPage(true).warningPageForReview(true).build()));
 
@@ -2058,7 +2092,7 @@ class UrlServiceTest {
     @Test
     void aNewLinkWithTheWarningPageHasItsPageCheckedForASignInForm() {
         anonymousCreateOf(RANDOM_LINK, LinkVerdict.clean());
-        when(domainAgeService.registeredOn("xdvqnxj.com")).thenReturn(Optional.empty());
+        when(domainAgeService.age("xdvqnxj.com")).thenReturn(DomainAge.unknown());
 
         final var created = createAnonymously(RANDOM_LINK);
 
@@ -2099,7 +2133,7 @@ class UrlServiceTest {
         when(urlValidator.checkIfLongUrlIsNotBlocklisted(url)).thenReturn(LinkVerdict.clean());
         when(urlRepository.findByLongUrlAndActiveTrueAndOwnerIsNull(RANDOM_LINK))
                 .thenReturn(List.of(Url.builder().id(12L).shortUrl("v0DB3").longUrl(RANDOM_LINK).active(true).warningPage(true).build()));
-        when(domainAgeService.registeredOn("xdvqnxj.com")).thenReturn(Optional.empty());
+        when(domainAgeService.age("xdvqnxj.com")).thenReturn(DomainAge.unknown());
 
         assertThat(createAnonymously(RANDOM_LINK).id()).isEqualTo(12L);
 
@@ -2284,7 +2318,7 @@ class UrlServiceTest {
     @Test
     void anonymousChecksStillUseTheRedirectExecutor() throws NoSuchMethodException {
         anonymousCreateOf(RANDOM_LINK, LinkVerdict.clean());
-        when(domainAgeService.registeredOn("xdvqnxj.com")).thenReturn(Optional.empty());
+        when(domainAgeService.age("xdvqnxj.com")).thenReturn(DomainAge.unknown());
 
         final var created = createAnonymously(RANDOM_LINK);
 
@@ -2389,7 +2423,7 @@ class UrlServiceTest {
         when(urlValidator.checkIfLongUrlIsNotBlocklisted(url)).thenReturn(LinkVerdict.clean());
         final var existing = Url.builder().id(12L).shortUrl("v0DB3").longUrl(RANDOM_LINK).active(true).warningPage(true).build();
         when(urlRepository.findByLongUrlAndActiveTrueAndOwnerIsNull(RANDOM_LINK)).thenReturn(List.of(existing));
-        when(domainAgeService.registeredOn("xdvqnxj.com")).thenReturn(Optional.empty());
+        when(domainAgeService.age("xdvqnxj.com")).thenReturn(DomainAge.unknown());
 
         final var created = urlService.saveUrlRouting(CreateUrlDto.builder().longUrl(RANDOM_LINK).build(), CLIENT_IP, CreatedVia.WEB);
 
@@ -2423,7 +2457,7 @@ class UrlServiceTest {
     @Test
     void aKnownYoungDomainGetsTheFlag() {
         final var url = anonymousCreateOf(REAL_LINK, LinkVerdict.clean());
-        when(domainAgeService.registeredOn("www.jutarnji.hr")).thenReturn(Optional.of(LocalDate.now(java.time.ZoneOffset.UTC).minusDays(10)));
+        when(domainAgeService.age("www.jutarnji.hr")).thenReturn(DomainAge.registered(LocalDate.now(java.time.ZoneOffset.UTC).minusDays(10)));
 
         final var created = urlService.saveUrlRouting(CreateUrlDto.builder().longUrl(REAL_LINK).build(), CLIENT_IP, CreatedVia.WEB);
 
@@ -2433,9 +2467,54 @@ class UrlServiceTest {
     }
 
     @Test
+    void aFailedAgeLookupOnAHighRiskEndingGetsTheReviewTheWarningPageAndASecondLookup() {
+        final var url = anonymousCreateOf(SHOP_LINK, LinkVerdict.clean());
+        failingAgeLookupOnShop();
+
+        final var created = createAnonymously(SHOP_LINK);
+
+        assertThat(url.isWarningPage()).isTrue();
+        assertThat(created.warningPage()).isTrue();
+        assertThat(url.getBlockReason()).isNull();
+        verify(reviewQueueService).flag(url, List.of("domain age lookup failed", "high-risk domain ending .shop"));
+        verify(domainAgeRetry).later(created.id());
+        verify(signInFormCheckService).checkLater(created.id());
+    }
+
+    @Test
+    void aFailedAgeLookupOnAReusedLinkIsLookedUpAgainToo() {
+        final var url = Url.builder().longUrl(SHOP_LINK).build();
+        when(createUrlToUrlConverter.convert(any(CreateUrlDto.class))).thenReturn(url);
+        when(urlValidator.checkIfLongUrlIsNotBlocklisted(url)).thenReturn(LinkVerdict.clean());
+        failingAgeLookupOnShop();
+        final var existing = Url.builder().id(12L).shortUrl("2Vfen").longUrl(SHOP_LINK).active(true).warningPage(true).build();
+        when(urlRepository.findByLongUrlAndActiveTrueAndOwnerIsNull(SHOP_LINK)).thenReturn(List.of(existing));
+
+        createAnonymously(SHOP_LINK);
+
+        verify(reviewQueueService).flag(existing, List.of("domain age lookup failed", "high-risk domain ending .shop"));
+        verify(domainAgeRetry).later(12L);
+        verifyNoInteractions(signInFormCheckService);
+    }
+
+    @Test
+    void aKnownAgeIsNotLookedUpAgain() {
+        anonymousCreateOf(REAL_LINK, LinkVerdict.clean());
+
+        createAnonymously(REAL_LINK);
+
+        verifyNoInteractions(domainAgeRetry);
+    }
+
+    private void failingAgeLookupOnShop() {
+        when(domainAgeService.age("payreceive.shop")).thenReturn(DomainAge.failed());
+        when(suspiciousUrlService.findReasons(SHOP_LINK)).thenReturn(List.of("high-risk domain ending .shop"));
+    }
+
+    @Test
     void anUnknownAgeAloneDoesNot() {
         final var url = anonymousCreateOf(REAL_LINK, LinkVerdict.clean());
-        when(domainAgeService.registeredOn("www.jutarnji.hr")).thenReturn(Optional.empty());
+        when(domainAgeService.age("www.jutarnji.hr")).thenReturn(DomainAge.unknown());
 
         final var created = urlService.saveUrlRouting(CreateUrlDto.builder().longUrl(REAL_LINK).build(), CLIENT_IP, CreatedVia.WEB);
 
@@ -2446,7 +2525,7 @@ class UrlServiceTest {
     @Test
     void aRandomLookingDomainDoes() {
         final var url = anonymousCreateOf(RANDOM_LINK, LinkVerdict.clean());
-        when(domainAgeService.registeredOn("xdvqnxj.com")).thenReturn(Optional.empty());
+        when(domainAgeService.age("xdvqnxj.com")).thenReturn(DomainAge.unknown());
         SettingsServiceFixtures.turnOff(settingsService, SettingKey.RANDOM_DOMAIN_REVIEW);
 
         final var created = urlService.saveUrlRouting(CreateUrlDto.builder().longUrl(RANDOM_LINK).build(), CLIENT_IP, CreatedVia.WEB);
@@ -2483,7 +2562,7 @@ class UrlServiceTest {
     @Test
     void theSwitchOffSetsNoFlag() {
         final var url = anonymousCreateOf(RANDOM_LINK, LinkVerdict.clean());
-        when(domainAgeService.registeredOn("xdvqnxj.com")).thenReturn(Optional.of(LocalDate.now(java.time.ZoneOffset.UTC).minusDays(3)));
+        when(domainAgeService.age("xdvqnxj.com")).thenReturn(DomainAge.registered(LocalDate.now(java.time.ZoneOffset.UTC).minusDays(3)));
         SettingsServiceFixtures.turnOff(settingsService, SettingKey.WARNING_PAGE);
 
         final var created = urlService.saveUrlRouting(CreateUrlDto.builder().longUrl(RANDOM_LINK).build(), CLIENT_IP, CreatedVia.WEB);
@@ -2510,7 +2589,7 @@ class UrlServiceTest {
         final var cache = new org.springframework.cache.concurrent.ConcurrentMapCache("urls");
         when(cacheManager.getCache("urls")).thenReturn(cache);
         anonymousCreateOf(RANDOM_LINK, LinkVerdict.clean());
-        when(domainAgeService.registeredOn("xdvqnxj.com")).thenReturn(Optional.empty());
+        when(domainAgeService.age("xdvqnxj.com")).thenReturn(DomainAge.unknown());
 
         final var created = urlService.saveUrlRouting(CreateUrlDto.builder().longUrl(RANDOM_LINK).build(), CLIENT_IP, CreatedVia.WEB);
 
@@ -2523,12 +2602,12 @@ class UrlServiceTest {
         when(transactionOperations.execute(any())).thenAnswer(invocation ->
                 invocation.<org.springframework.transaction.support.TransactionCallback<?>>getArgument(0).doInTransaction(null));
         final var url = anonymousCreateOf(RANDOM_LINK, LinkVerdict.clean());
-        when(domainAgeService.registeredOn("xdvqnxj.com")).thenReturn(Optional.empty());
+        when(domainAgeService.age("xdvqnxj.com")).thenReturn(DomainAge.unknown());
 
         urlServiceIn(transactionOperations).saveUrlRouting(CreateUrlDto.builder().longUrl(RANDOM_LINK).build(), CLIENT_IP, CreatedVia.WEB);
 
         final var order = inOrder(domainAgeService, transactionOperations, urlRepository, reviewQueueService);
-        order.verify(domainAgeService).registeredOn("xdvqnxj.com");
+        order.verify(domainAgeService).age("xdvqnxj.com");
         order.verify(transactionOperations).execute(any());
         order.verify(urlRepository).save(url);
         order.verify(reviewQueueService).flag(url, List.of(RANDOM_LOOKING_DOMAIN));
@@ -2540,9 +2619,9 @@ class UrlServiceTest {
         when(appProperties.getShortUrlLength()).thenReturn(5L);
         when(urlRepository.save(any(Url.class))).thenAnswer(invocation -> persisted(invocation.getArgument(0)));
         when(linkCheckService.check(RANDOM_LINK)).thenReturn(LinkVerdict.clean());
-        when(domainAgeService.registeredOn("xdvqnxj.com")).thenAnswer(invocation -> {
+        when(domainAgeService.age("xdvqnxj.com")).thenAnswer(invocation -> {
             inTransaction.set(TransactionSynchronizationManager.isActualTransactionActive());
-            return Optional.empty();
+            return DomainAge.unknown();
         });
 
         transactionalUrlService().saveUrlRouting(CreateUrlDto.builder().longUrl(RANDOM_LINK).build(), CLIENT_IP, CreatedVia.WEB);
@@ -2557,7 +2636,7 @@ class UrlServiceTest {
                 passwordEncoder, suspiciousUrlService, rateLimiter, reviewQueueService, scammerSignalService, clickCheckService, redirectChainService,
                 dnsFilterCheckService,
                 transactionOperations, reservedAliasService, burstAlertService, destinationCheckRepository, customDomainRegistry, customDomainRepository,
-                campaignService, settingsService, withoutTransactions, anonymousLinkSignals, LinkWarningTemplates.engine(), humanCheckService, signInFormCheckService, destinationChangeService, linkInspectionService,
+                campaignService, settingsService, withoutTransactions, anonymousLinkSignals, domainAgeRetry, LinkWarningTemplates.engine(), humanCheckService, signInFormCheckService, destinationChangeService, linkInspectionService,
                 newAccounts, moderationService, aliasRules);
     }
 
@@ -5073,7 +5152,7 @@ class UrlServiceTest {
         final var cache = new org.springframework.cache.concurrent.ConcurrentMapCache("urls");
         when(cacheManager.getCache("urls")).thenReturn(cache);
         anonymousCreateOf(RANDOM_LINK, LinkVerdict.clean());
-        when(domainAgeService.registeredOn("xdvqnxj.com")).thenReturn(Optional.empty());
+        when(domainAgeService.age("xdvqnxj.com")).thenReturn(DomainAge.unknown());
 
         urlService.saveUrlRouting(CreateUrlDto.builder().longUrl(RANDOM_LINK).build(), CLIENT_IP, CreatedVia.WEB);
 
@@ -5801,7 +5880,7 @@ class UrlServiceTest {
                 new io.micrometer.core.instrument.simple.SimpleMeterRegistry(), passwordEncoder, suspiciousUrlService, rateLimiter,
                 reviewQueueService, scammerSignalService, clickCheckService, redirectChainService, dnsFilterCheckService, TransactionOperations.withoutTransaction(),
                 reservedAliasService, burstAlertService, destinationCheckRepository, customDomainRegistry, customDomainRepository, campaignService, settingsService,
-                withoutTransactions, anonymousLinkSignals, LinkWarningTemplates.engine(), humanCheckService, signInFormCheckService, destinationChangeService, linkInspectionService,
+                withoutTransactions, anonymousLinkSignals, domainAgeRetry, LinkWarningTemplates.engine(), humanCheckService, signInFormCheckService, destinationChangeService, linkInspectionService,
                 newAccounts, moderationService, aliasRules);
     }
 
@@ -5874,7 +5953,7 @@ class UrlServiceTest {
                 campaignService,
                 settingsService,
                 withoutTransactions,
-                anonymousLinkSignals, LinkWarningTemplates.engine(), humanCheckService, signInFormCheckService,
+                anonymousLinkSignals, domainAgeRetry, LinkWarningTemplates.engine(), humanCheckService, signInFormCheckService,
                 destinationChangeService, linkInspectionService, newAccounts, moderationService, aliasRules);
     }
 
@@ -5962,7 +6041,7 @@ class UrlServiceTest {
                 campaignService,
                 settingsService,
                 transactionManager,
-                anonymousLinkSignals, LinkWarningTemplates.engine(), humanCheckService, signInFormCheckService,
+                anonymousLinkSignals, domainAgeRetry, LinkWarningTemplates.engine(), humanCheckService, signInFormCheckService,
                 destinationChangeService, linkInspectionService, newAccounts, moderationService, aliasRules);
         final var proxyFactory = new ProxyFactory(service);
         proxyFactory.addAdvice(new TransactionInterceptor(transactionManager, new AnnotationTransactionAttributeSource()));
@@ -6002,7 +6081,7 @@ class UrlServiceTest {
                 campaignService,
                 settingsService,
                 withoutTransactions,
-                anonymousLinkSignals, LinkWarningTemplates.engine(), humanCheckService, signInFormCheckService,
+                anonymousLinkSignals, domainAgeRetry, LinkWarningTemplates.engine(), humanCheckService, signInFormCheckService,
                 destinationChangeService, linkInspectionService, newAccounts, moderationService, aliasRules);
     }
 
@@ -6038,7 +6117,7 @@ class UrlServiceTest {
                 campaignService,
                 settingsService,
                 withoutTransactions,
-                anonymousLinkSignals, LinkWarningTemplates.engine(), humanCheckService, signInFormCheckService,
+                anonymousLinkSignals, domainAgeRetry, LinkWarningTemplates.engine(), humanCheckService, signInFormCheckService,
                 destinationChangeService, linkInspectionService, newAccounts, moderationService, aliasRules);
     }
 

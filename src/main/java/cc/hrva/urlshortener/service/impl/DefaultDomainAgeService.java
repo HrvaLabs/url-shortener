@@ -3,6 +3,7 @@ package cc.hrva.urlshortener.service.impl;
 import cc.hrva.urlshortener.client.PublicHttpFetcher;
 import cc.hrva.urlshortener.exception.UrlValidationException;
 import cc.hrva.urlshortener.service.DomainAgeService;
+import cc.hrva.urlshortener.service.rdap.DomainAge;
 import cc.hrva.urlshortener.service.rdap.DomainRecord;
 import cc.hrva.urlshortener.service.rdap.RdapAnswers;
 import cc.hrva.urlshortener.util.DomainNames;
@@ -57,6 +58,7 @@ public class DefaultDomainAgeService implements DomainAgeService {
     private static final String NOT_FOUND = "HTTP 404";
     private static final String BOOTSTRAP_URL = "https://data.iana.org/rdap/dns.json";
     private static final String UNKNOWN = "unknown";
+    private static final String FAILED = "failed";
     private static final String HTTPS = "https://";
     private static final Pattern CLIENT_ERROR = Pattern.compile("HTTP 4\\d\\d");
     private static final long MAX_BYTES = 1024L * 1024L;
@@ -83,8 +85,13 @@ public class DefaultDomainAgeService implements DomainAgeService {
             new ArrayBlockingQueue<>(RECORD_QUEUE_CAPACITY), Thread.ofPlatform().name("rdap-record-", 0).daemon().factory());
 
     @Override
+    public DomainAge age(final String host) {
+        return registryDomainOf(host).map(this::ageOfDomain).orElseGet(DomainAge::unknown);
+    }
+
+    @Override
     public Optional<LocalDate> registeredOn(final String host) {
-        return registryDomainOf(host).flatMap(this::registeredOnDomain);
+        return age(host).registeredOn();
     }
 
     @Override
@@ -221,21 +228,19 @@ public class DefaultDomainAgeService implements DomainAgeService {
                 .map(DomainNames::registryDomain);
     }
 
-    private Optional<LocalDate> registeredOnDomain(final String domain) {
+    private DomainAge ageOfDomain(final String domain) {
         final var cached = read(KEY_PREFIX + domain);
         if (UNKNOWN.equals(cached.value())) {
-            return Optional.empty();
+            return DomainAge.unknown();
+        }
+        if (FAILED.equals(cached.value())) {
+            return DomainAge.failed();
         }
 
-        final var cachedDate = isoDateOf(cached.value());
-        if (cachedDate.isPresent()) {
-            return cachedDate;
-        }
-
-        return lookUp(domain, cached.readable());
+        return isoDateOf(cached.value()).map(DomainAge::registered).orElseGet(() -> lookUp(domain, cached.readable()));
     }
 
-    private Optional<LocalDate> lookUp(final String domain, final boolean caching) {
+    private DomainAge lookUp(final String domain, final boolean caching) {
         final var started = new AtomicBoolean();
         final var lookup = new FutureTask<>(() -> {
             started.set(true);
@@ -248,15 +253,15 @@ public class DefaultDomainAgeService implements DomainAgeService {
                 write(KEY_PREFIX + domain, registeredOn.map(LocalDate::toString).orElse(UNKNOWN),
                         registeredOn.isPresent() ? REGISTERED_TIME_TO_LIVE : UNKNOWN_TIME_TO_LIVE);
             }
-            return registeredOn;
+            return registeredOn.map(DomainAge::registered).orElseGet(DomainAge::unknown);
         } catch (final RejectedExecutionException exception) {
             log.warn("RDAP lookups are all busy, domain age unknown");
-            return Optional.empty();
+            return DomainAge.failed();
         } catch (final TimeoutException exception) {
             lookup.cancel(true);
             if (!started.get()) {
                 log.warn("RDAP lookup waited too long for a free worker, domain age unknown");
-                return Optional.empty();
+                return DomainAge.failed();
             }
             log.warn("RDAP lookup timed out, domain age unknown for an hour");
             return failed(domain, caching);
@@ -266,15 +271,15 @@ public class DefaultDomainAgeService implements DomainAgeService {
         } catch (final InterruptedException exception) {
             lookup.cancel(true);
             Thread.currentThread().interrupt();
-            return Optional.empty();
+            return DomainAge.failed();
         }
     }
 
-    private Optional<LocalDate> failed(final String domain, final boolean caching) {
+    private DomainAge failed(final String domain, final boolean caching) {
         if (caching) {
-            write(KEY_PREFIX + domain, UNKNOWN, FAILED_TIME_TO_LIVE);
+            write(KEY_PREFIX + domain, FAILED, FAILED_TIME_TO_LIVE);
         }
-        return Optional.empty();
+        return DomainAge.failed();
     }
 
     private static void logFailure(final Throwable failure) {

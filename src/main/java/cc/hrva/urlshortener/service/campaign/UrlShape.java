@@ -15,6 +15,14 @@ public record UrlShape(String path, List<String> queryNames) {
         queryNames = List.copyOf(queryNames);
     }
 
+    public static UrlShape ofDomain(final String domain) {
+        return new UrlShape(domain, List.of());
+    }
+
+    public boolean isDomain() {
+        return !path.startsWith(ROOT);
+    }
+
     public String key() {
         try {
             final var digest = MessageDigest.getInstance(SHA_256).digest((path + "\n" + String.join(",", queryNames)).getBytes(StandardCharsets.UTF_8));
@@ -25,7 +33,7 @@ public record UrlShape(String path, List<String> queryNames) {
     }
 
     public boolean holdable() {
-        return !ROOT.equals(path) && !queryNames.isEmpty();
+        return isDomain() || !ROOT.equals(path) && !queryNames.isEmpty();
     }
 
     public String display() {

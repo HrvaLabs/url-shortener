@@ -46,4 +46,11 @@ public interface CampaignLinkRepository extends JpaRepository<CampaignLink, Camp
             order by count(cl) desc, cl.domain""")
     List<CampaignDomainCount> countDomainsByCampaignId(@Param("campaignId") long campaignId);
 
+    @Query("""
+            select distinct cl.id.urlId
+            from CampaignLink cl join Campaign c on c.id = cl.id.campaignId
+            where cl.id.urlId in :urlIds and c.id <> :campaignId
+              and c.status = cc.hrva.urlshortener.model.enums.CampaignStatus.HOLDING""")
+    List<Long> findUrlIdsHeldByAnotherCampaign(@Param("urlIds") Collection<Long> urlIds, @Param("campaignId") long campaignId);
+
 }
