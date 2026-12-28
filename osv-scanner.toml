@@ -1,0 +1,4 @@
+[[IgnoredVulns]]
+id = "GHSA-j78m-9g88-c867"
+effectiveUntil = 2027-02-28
+reason = "jjwt-impl 0.13.0 is the newest release. The hole needs a parser with a decryption key; TokenProvider only sets verifyWith, so an encrypted token is refused before it is decompressed."
